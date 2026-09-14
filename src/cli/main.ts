@@ -34,7 +34,15 @@ import type { ProviderSpec } from '../core/types/provider.js';
 import type { RoutingPolicy } from '../core/types/routing.js';
 import { IMPLEMENTED_PHASE, PRODUCT_NAME, VERSION } from '../index.js';
 import { analyzeTask, chooseAnalysisLevel, renderAnalysis } from './analyze.js';
-import { ArgumentError, integerValue, listValue, parseArgs, singleValue } from './args.js';
+import {
+  ArgumentError,
+  forcedFailureValue,
+  integerValue,
+  listValue,
+  parseArgs,
+  singleValue,
+} from './args.js';
+import type { ForcedFailure } from '../adapters/force-escalation.js';
 import {
   EXIT_CODE_DESCRIPTIONS,
   EXIT_ERROR,
@@ -81,6 +89,7 @@ const VALUE_FLAGS = new Set([
   'min-success',
   'mode',
   'adapter',
+  'force-escalation',
 ]);
 
 const USAGE = `${PRODUCT_NAME} — choose the cheapest path to success.
@@ -122,6 +131,7 @@ Options for "route":
 Options for "run":
   --execute               Actually start the agent (default: plan only)
   --adapter <id>          Use only this adapter
+  --force-escalation <type> Dev harness: model-weakness, provider-failure, tool-failure
   --allow-over-budget     With --execute: run an explicitly requested model past
                           the request budget when budgets.onExceeded is "ask"
 
@@ -241,6 +251,11 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
     return EXIT_USAGE;
   }
 
+  if (args.forceEscalation !== undefined && !args.execute) {
+    io.err('--force-escalation requires --execute.');
+    return EXIT_USAGE;
+  }
+
   const loaded = await load(args, io);
   const root = args.root ?? process.cwd();
 
@@ -253,7 +268,7 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
   // *produces* the cost measurements, and it was routing without ever reading
   // them -- so calibration could never fire on the one path that feeds it.
   const store = await openTelemetryStore({
-    enabled: loaded.config.telemetry.enabled,
+    enabled: loaded.config.telemetry.enabled && args.forceEscalation === undefined,
     ...(loaded.config.telemetry.storagePath === undefined
       ? {}
       : { storagePath: loaded.config.telemetry.storagePath }),
@@ -288,6 +303,7 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
     workspaceRoot: root,
     task: prompt,
     execute: args.execute,
+    forceEscalation: args.forceEscalation,
     allowOverBudget: args.allowOverBudget,
     // Recording stays gated on execution: a plan changes nothing and has
     // nothing to say. Reading, above, is not gated -- an accurate plan wants
@@ -848,6 +864,7 @@ interface CliArgs {
   readonly optIn: readonly string[];
   readonly noDegraded: boolean;
   readonly adapter: string | undefined;
+  readonly forceEscalation: ForcedFailure | undefined;
   /** Whether the user explicitly asked for execution. Defaults to false. */
   readonly execute: boolean;
   /** `--allow-over-budget`: meaningful only with `--execute`. */
@@ -891,6 +908,7 @@ function parseCli(argv: readonly string[]): CliArgs {
     optIn: listValue(parsed, 'opt-in'),
     noDegraded: parsed.flags.has('no-degraded'),
     adapter: singleValue(parsed, 'adapter'),
+    forceEscalation: forcedFailureValue(singleValue(parsed, 'force-escalation')),
     execute: parsed.flags.has('execute'),
     allowOverBudget: parsed.flags.has('allow-over-budget'),
   };

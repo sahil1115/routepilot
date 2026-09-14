@@ -51,6 +51,7 @@ export interface RunAttempt {
   readonly index: number;
   readonly modelId: string;
   readonly tier: ModelSpec['tier'];
+  /** True only when the adapter completed and independent validation passed. */
   readonly succeeded: boolean;
   readonly failureType: FailureType | null;
   /** Why it failed, in one line. Redacted. */

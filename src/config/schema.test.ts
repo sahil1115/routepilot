@@ -590,3 +590,14 @@ describe('the fleet restricts which models may be routed to (Phase 25)', () => {
     expect(paths(error).some((path) => path.startsWith('fleet.models[0]'))).toBe(true);
   });
 });
+
+describe('acceptance configuration', () => {
+  it('accepts explicit shell commands', () => {
+    expect(
+      parseConfig({ version: 1, routing: { acceptance: ['npm run e2e'] } }).routing.acceptance,
+    ).toEqual(['npm run e2e']);
+  });
+  it.each([[''], ['   '], [42], 'npm run e2e'])('rejects malformed commands: %j', (acceptance) => {
+    expect(() => parseConfig({ version: 1, routing: { acceptance } })).toThrow(ConfigurationError);
+  });
+});

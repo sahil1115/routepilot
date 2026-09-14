@@ -122,6 +122,7 @@ export function recordRun(input: RecordRunInput): void {
 function recordPrediction(input: RecordRunInput, at: number): void {
   const { store, run } = input;
   if (store.recordPredictions === undefined) return;
+  if (run.outcome === 'unverified') return;
   if (run.signals === null || run.score === null) return;
 
   const record = predictionFromDecision(run.decision, run.signals, run.score, {
@@ -211,7 +212,8 @@ function attemptRecord(
     adapterId: attempt.adapterId ?? 'unknown',
     startedAt: at,
     durationMs: attempt.durationMs,
-    status: attempt.succeeded ? 'completed' : 'failed',
+    // Execution completion is separate from verification.
+    status: attempt.failureType === null ? 'completed' : 'failed',
     failureType: attempt.failureType,
     errorSummary: redactSummary(attempt.failureReason),
     estimatedCost: attempt.estimatedCost,

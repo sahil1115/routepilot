@@ -190,6 +190,20 @@ describe('a completed run is scored against what it predicted', () => {
     expect(local.loadPredictions(10)).toHaveLength(0);
   });
 
+  it('does not calibrate an unverified run from partial passing checks', async () => {
+    const local = await store();
+    recordRun({
+      store: local,
+      requestId: 'prediction-recording',
+      prompt: TASK,
+      workspaceRoot: '/workspace',
+      features: featuresFor(TASK),
+      run: { ...finishedRun({ testsPassed: true }), outcome: 'unverified' },
+    });
+    expect(local.statistics().outcomes).toBe(1);
+    expect(local.loadPredictions(10)).toHaveLength(0);
+  });
+
   it('records nothing from a task that took more than one model', async () => {
     // Unchanged, and asserted here because wiring this path is exactly when an
     // existing refusal is easiest to lose.

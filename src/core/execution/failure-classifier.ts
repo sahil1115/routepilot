@@ -312,6 +312,13 @@ export class FailureClassifier {
   ): { rule: string; reason: string }[] {
     const found: { rule: string; reason: string }[] = [];
 
+    if (validationCheckFailed(evidence, 'acceptance')) {
+      found.push({
+        rule: 'weakness.acceptance-failed',
+        reason: 'the configured task acceptance criteria failed',
+      });
+    }
+
     if (signals.maxConsecutiveToolFailures >= this.#options.modelWeaknessToolFailures) {
       found.push({
         rule: 'weakness.consecutive-tool-failures',
@@ -374,7 +381,7 @@ function validationFailed(evidence: ClassificationEvidence): boolean {
 
 function validationCheckFailed(
   evidence: ClassificationEvidence,
-  check: 'build' | 'tests' | 'lint' | 'syntax' | 'diagnostics',
+  check: 'build' | 'tests' | 'lint' | 'syntax' | 'diagnostics' | 'acceptance',
 ): boolean {
   return (
     evidence.validation?.results.some(

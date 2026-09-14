@@ -6,6 +6,14 @@
  * security-relevant enough to be worth reading in full (spec section 51).
  */
 
+import { FORCED_FAILURES, type ForcedFailure } from '../adapters/force-escalation.js';
+
+export function forcedFailureValue(raw: string | undefined): ForcedFailure | undefined {
+  if (raw === undefined) return undefined;
+  if ((FORCED_FAILURES as readonly string[]).includes(raw)) return raw as ForcedFailure;
+  throw new ArgumentError(`--force-escalation must be one of: ${FORCED_FAILURES.join(', ')}`);
+}
+
 /** A parsed command line. */
 export interface ParsedArgs {
   /** Positional arguments, in order. */

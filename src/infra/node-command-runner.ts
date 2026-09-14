@@ -35,8 +35,15 @@ export class NodeCommandRunner implements CommandRunnerPort {
           timeout: request.timeoutMs,
           maxBuffer: this.#maxBuffer,
           windowsHide: true,
-          // Never a shell: arguments stay arguments.
+          // No implicit shell. Acceptance commands supply cmd.exe's /s quoting;
+          // Node's CRT argument escaping would corrupt embedded quotes.
           shell: false,
+          windowsVerbatimArguments:
+            process.platform === 'win32' &&
+            request.command === 'cmd.exe' &&
+            request.args[0] === '/d' &&
+            request.args[1] === '/s' &&
+            request.args[2] === '/c',
         },
         (error, stdout, stderr) => {
           if (error === null) {

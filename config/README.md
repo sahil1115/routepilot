@@ -262,3 +262,49 @@ Exploration is **deterministic** — no sampling — so two identical requests g
 identical answers, and it is self-limiting: as observations accumulate the
 uncertainty shrinks and experiments stop on their own. In simulation over 300
 tasks it explored 5 times, then committed.
+
+## Task acceptance checks
+
+Set `routing.acceptance` to commands that check your task's acceptance criteria:
+
+```json
+{
+  "routing": {
+    "acceptance": ["npm run test:acceptance", "npm run e2e"]
+  }
+}
+```
+
+During `routepilot run --execute`, these commands run sequentially in the workspace,
+including for tasks that report no file changes. They are explicit shell programs
+(`/bin/sh` on Unix, `cmd.exe` on Windows); use syntax supported by that platform.
+Only configure commands you intend to execute. Output is captured and bounded for
+failure classification. The existing ten-minute timeout applies to each command.
+
+Every acceptance command must pass. A failing check feeds the failure classifier
+and normally triggers model escalation, subject to existing environment, provider,
+ambiguity, budget and escalation rules. A command that cannot start leaves the gate
+unverified. Passing ordinary tests cannot substitute for a skipped acceptance check.
+`taskCriteriaMet` records only these explicit acceptance results; without them it
+stays unknown. Users supply the criteria; RoutePilot does not generate them.
+
+A run with no validation engine, no planned checks, or no evaluated checks reports
+`unverified` and supplies no learning observation. Verified failures can still teach
+the router; a passing hygiene check alone still cannot meet the learning evidence
+threshold.
+
+## Exercising escalation
+
+```sh
+routepilot run "Rename this variable" --execute --force-escalation model-weakness
+routepilot run "Rename this variable" --execute --force-escalation provider-failure
+routepilot run "Rename this variable" --execute --force-escalation tool-failure
+```
+
+This dev harness replaces only the first execution with a synthetic failure and
+zero cost. Following attempts execute real adapters normally. Model weakness
+exercises vertical escalation; tool failure exercises retry. For provider failure,
+the harness disables runner-level retries for that run to exercise provider fallback
+immediately. Fallback needs an eligible model on another provider. Existing budgets,
+eligibility constraints and escalation limits still apply, so a constrained run may
+stop instead. All harness runs are excluded from telemetry and learning.

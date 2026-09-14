@@ -13,6 +13,8 @@ import type { ProviderSpec } from '../core/types/provider.js';
 
 /** What the router is allowed to do, and the thresholds it must respect. */
 export interface RoutingConfig {
+  /** Shell commands that check task acceptance criteria, run in the workspace. */
+  readonly acceptance?: readonly string[] | undefined;
   /** A model is only selectable when its estimated success probability meets this. */
   readonly minimumSuccessProbability: number;
   /** Upper bound on estimated task risk, in [0, 1]. */

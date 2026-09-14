@@ -22,6 +22,8 @@ import { join } from 'node:path';
 
 import type { AgentRegistry } from '../adapters/registry.js';
 import { RegistryExecutor } from '../adapters/executor.js';
+import { forceEscalation, type ForcedFailure } from '../adapters/force-escalation.js';
+import { acceptanceCommands } from '../infra/acceptance-commands.js';
 import { buildAdapters, buildableAdapterIds, type AdapterProbe } from '../adapters/build.js';
 import { ADAPTER_VERIFICATION } from '../adapters/verification.js';
 import { TaskRunner } from '../core/run/task-runner.js';
@@ -122,6 +124,8 @@ export interface RunCommandOptions {
   readonly requestedModelId?: string | undefined;
   /** Actually execute. Absent or false produces a plan and runs nothing. */
   readonly execute?: boolean | undefined;
+  /** Inject one synthetic failure. Such runs are excluded from learning and telemetry. */
+  readonly forceEscalation?: ForcedFailure | undefined;
   /**
    * Run an explicitly requested model past the request budget.
    *
@@ -216,18 +220,33 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
   // runner records no observations at all — the difference between "learning is
   // off" and "learning is on with nothing to say" has to stay visible.
   const learned =
-    config.learning.enabled && options.store !== undefined
+    config.learning.enabled && options.store !== undefined && options.forceEscalation === undefined
       ? new LearnedSuccessModel(options.store, toLearningPolicy(config))
       : undefined;
 
+  const executor = new RegistryExecutor(built.registry);
+  if (options.forceEscalation !== undefined) {
+    options.onProblem?.(
+      `Dev harness: injecting ${options.forceEscalation}; learning and telemetry are disabled. ` +
+        (options.forceEscalation === 'provider-failure'
+          ? 'Provider retries are disabled to exercise fallback immediately.'
+          : 'Subsequent attempts execute normally.'),
+    );
+  }
   const runner = new TaskRunner({
     models,
     // No router: the decision below is executed as-is.
-    executor: new RegistryExecutor(built.registry),
+    executor:
+      options.forceEscalation === undefined
+        ? executor
+        : forceEscalation(executor, options.forceEscalation),
     // Every limit the configuration states, including the request budget as a
     // cap on total spend across retries and escalations. Without these the
     // runner used built-in defaults and the budget bounded selection only.
-    limits: toEscalationLimits(config),
+    limits: {
+      ...toEscalationLimits(config),
+      ...(options.forceEscalation === 'provider-failure' ? { maxRetriesPerModel: 0 } : {}),
+    },
     ...(learned === undefined ? {} : { learned }),
     // Checks are derived from the workspace's own manifest scripts. Nothing is
     // invented: a check is configured only where the repository declares a
@@ -235,7 +254,11 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     // nothing and reports `unverified` rather than `succeeded`.
     validation: new ValidationEngine({
       runner: new NodeCommandRunner(),
-      commands: await validationCommands(options.workspaceRoot, options.onProblem),
+      commands: await validationCommands(
+        options.workspaceRoot,
+        (config.routing.acceptance?.length ?? 0) > 0 ? undefined : options.onProblem,
+      ),
+      acceptance: acceptanceCommands(config.routing.acceptance ?? []),
     }),
   });
 
@@ -266,7 +289,7 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
   // Section 75's final step. Recording is best-effort and deliberately after
   // the run: telemetry must never be able to fail a task that already
   // succeeded, so a store that throws costs a warning and nothing else.
-  if (options.store !== undefined) {
+  if (options.store !== undefined && options.forceEscalation === undefined) {
     try {
       recordRun({
         store: options.store,
@@ -573,7 +596,7 @@ function attemptsSection(run: RunResult, currency: string): string {
     run.attempts.map((attempt) => [
       String(attempt.index + 1),
       attempt.modelId,
-      attempt.succeeded ? 'ok' : 'failed',
+      attempt.succeeded ? 'ok' : attempt.failureType === null ? 'unverified' : 'failed',
       attempt.failureType ?? '',
       money(attempt.cost, currency),
     ]),

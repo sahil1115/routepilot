@@ -91,7 +91,17 @@ export interface StruggleAssessment {
 }
 
 /** A check the validation engine can run (spec section 30). */
-export const VALIDATION_CHECKS = ['syntax', 'lint', 'build', 'tests', 'diagnostics'] as const;
+export const VALIDATION_CHECKS = [
+  'syntax',
+  'lint',
+  'build',
+  'tests',
+  'diagnostics',
+  'acceptance',
+] as const;
+
+/** Independent of whether the adapter finished its execution. */
+export type VerificationVerdict = 'verified' | 'unverified' | 'failed';
 
 /** A check the validation engine can run. */
 export type ValidationCheck = (typeof VALIDATION_CHECKS)[number];

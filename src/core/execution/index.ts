@@ -7,5 +7,5 @@ export type { StruggleThresholds } from './struggle.js';
 export { FailureClassifier } from './failure-classifier.js';
 export type { FailureClassifierOptions } from './failure-classifier.js';
 
-export { ValidationEngine, commandsFromPackageScripts } from './validation.js';
+export { ValidationEngine, commandsFromPackageScripts, verificationVerdict } from './validation.js';
 export type { CheckCommand, ValidationCommands, ValidationEngineOptions } from './validation.js';

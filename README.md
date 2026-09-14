@@ -248,13 +248,11 @@ The ones that would matter most if you were considering using this:
    Real usage ran at 0.68x the configured price, and the bound sat above that
    mean — conservative, as designed. Six runs on one model is evidence that the
    mechanism works, not that any particular price table is right.
-9. **Nothing detects semantic incorrectness.** A model that writes code passing
-   every check while doing entirely the wrong thing is still recorded as a
-   success. RoutePilot refuses to treat hygiene checks — syntax, lint — as proof
-   a task was done, and refuses to learn from a run no build or test suite
-   vouched for. Beyond that it has no independent notion of whether the work was
-   right, and closing that needs task-specific acceptance criteria, which
-   nothing produces today.
+9. **Semantic verification depends on user-supplied criteria.** Configure
+   `routing.acceptance` to run task-specific acceptance commands. All must pass;
+   skipped acceptance checks keep the run unverified. Without such commands,
+   RoutePilot cannot establish that passing code does what was asked. Hygiene
+   checks alone still cannot train the router. See [configuration](config/README.md).
 
 ---
 

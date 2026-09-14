@@ -7,7 +7,7 @@
  * one.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentRegistry } from '../adapters/registry.js';
 import { FakeAgentAdapter } from '../adapters/fake/adapter.js';
@@ -21,7 +21,7 @@ import { NOT_ASSESSED } from '../core/calibration/gate.js';
 import type { RouteResult } from './route.js';
 import { nestedAdapterIds, renderRun, runTask } from './run.js';
 import { EXIT_CODE_DESCRIPTIONS, EXIT_ERROR, EXIT_OK, EXIT_UNVERIFIED } from './exit-codes.js';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openTelemetryStore, type LocalStore } from '../telemetry/open.js';
@@ -41,7 +41,7 @@ const MODELS = [cheapModel(), mediumModel()];
  * example config: the model the router selects has to be a model the runner can
  * look up, and two independent lists would drift.
  */
-function config() {
+function config(models = MODELS) {
   return parseConfig({
     version: 1,
     providers: [
@@ -51,14 +51,15 @@ function config() {
         kind: 'cloud',
         auth: { kind: 'apiKey', envVar: 'ACME_API_KEY' },
       },
+      { id: 'backup', displayName: 'Backup', kind: 'cloud', auth: { kind: 'none' } },
     ],
-    models: MODELS.map((model) => ({ ...model, providerId: 'acme' })),
+    models,
   });
 }
 
 /** A real routing decision, produced by the real router. */
-function routeResult(task = 'Rename this variable.'): RouteResult {
-  const registry = new ModelRegistry(MODELS);
+function routeResult(task = 'Rename this variable.', models = MODELS): RouteResult {
+  const registry = new ModelRegistry(models);
   const decision = new RoutingEngine(registry).route({
     features: featuresFor(task),
     policy: policy(),
@@ -97,6 +98,106 @@ const BASE = {
   // host machine happening to be inside a Claude Code session.
   env: {} as NodeJS.ProcessEnv,
 };
+
+describe('forced escalation dev harness', () => {
+  it.each([
+    ['model-weakness', 'MODEL_WEAKNESS', 'escalate-vertical'],
+    ['tool-failure', 'TOOL_FAILURE', 'retry'],
+  ] as const)('injects %s once, then executes normally', async (failure, failureType, action) => {
+    const registry = new AgentRegistry();
+    const adapter = new FakeAgentAdapter();
+    registry.register(adapter);
+    const result = await runTask({
+      ...BASE,
+      route: routeResult(),
+      registry,
+      execute: true,
+      forceEscalation: failure,
+    });
+    expect(result.run?.attempts).toHaveLength(2);
+    expect(result.run?.attempts[0]?.failureType).toBe(failureType);
+    expect(result.run?.attempts[0]?.cost).toBe(0);
+    expect(result.run?.escalations[0]?.action).toBe(action);
+    expect(result.run?.attempts[1]?.failureType).toBeNull();
+    expect(adapter.attempts).toBe(1);
+  });
+
+  it('falls back to an eligible different provider', async () => {
+    const models = [...MODELS, cheapModel({ id: 'backup/fast-1', providerId: 'backup' })];
+    const result = await runTask({
+      ...BASE,
+      config: config(models),
+      route: routeResult(BASE.task, models),
+      registry: fakeRegistry(),
+      execute: true,
+      forceEscalation: 'provider-failure',
+    });
+    const step = result.run?.escalations[0];
+    expect(step?.action).toBe('provider-fallback');
+    expect(step?.fromModelId.split('/')[0]).not.toBe(step?.toModelId?.split('/')[0]);
+    expect(result.run?.attempts).toHaveLength(2);
+  });
+
+  it('does not persist synthetic runs or observations', async () => {
+    const store = { recordRequest: vi.fn(), loadLearnedStats: vi.fn(), saveLearnedStats: vi.fn() };
+    const base = config();
+    await runTask({
+      ...BASE,
+      config: { ...base, learning: { ...base.learning, enabled: true } },
+      route: routeResult(),
+      registry: fakeRegistry(),
+      execute: true,
+      forceEscalation: 'model-weakness',
+      store: store as unknown as LocalStore,
+    });
+    expect(store.recordRequest).not.toHaveBeenCalled();
+    expect(store.loadLearnedStats).not.toHaveBeenCalled();
+    expect(store.saveLearnedStats).not.toHaveBeenCalled();
+  });
+
+  it('respects an escalation limit of zero', async () => {
+    const base = config();
+    const result = await runTask({
+      ...BASE,
+      config: { ...base, routing: { ...base.routing, maxEscalationsPerTask: 0 } },
+      route: routeResult(),
+      registry: fakeRegistry(),
+      execute: true,
+      forceEscalation: 'model-weakness',
+    });
+    expect(result.run?.attempts).toHaveLength(1);
+    expect(result.run?.outcome).toBe('stopped');
+  });
+});
+
+describe('configured acceptance commands through the CLI', () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(
+      dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10 })),
+    );
+  });
+
+  it('runs acceptance without a package manifest, capturing a real verdict', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'routepilot acceptance '));
+    dirs.push(dir);
+    await writeFile(join(dir, 'check.cjs'), "console.log('accepted'); process.exit(0);\n");
+    const base = config();
+    const result = await runTask({
+      ...BASE,
+      workspaceRoot: dir,
+      config: {
+        ...base,
+        routing: { ...base.routing, acceptance: [`"${process.execPath}" check.cjs`] },
+      },
+      route: routeResult(),
+      registry: fakeRegistry(),
+      execute: true,
+    });
+    expect(result.run?.outcome).toBe('succeeded');
+    expect(result.run?.signals?.taskCriteriaMet).toBe(true);
+  });
+});
 
 describe('run plans by default', () => {
   it('executes nothing without --execute', async () => {

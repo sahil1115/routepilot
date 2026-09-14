@@ -22,6 +22,7 @@ import type {
   ValidationCheckResult,
   ValidationPlan,
   ValidationReport,
+  VerificationVerdict,
 } from '../types/execution.js';
 
 /** A command to run for one check. */
@@ -57,6 +58,8 @@ export interface ValidationEngineOptions {
   readonly runner: CommandRunnerPort;
   /** Commands to use. Anything absent is reported as not run. */
   readonly commands?: ValidationCommands | undefined;
+  /** Explicit user-defined checks of task acceptance criteria. All must pass. */
+  readonly acceptance?: readonly CheckCommand[] | undefined;
   /** Milliseconds before a check is abandoned. */
   readonly timeoutMs?: number | undefined;
 }
@@ -66,11 +69,13 @@ export class ValidationEngine {
   readonly #runner: CommandRunnerPort;
   readonly #commands: ValidationCommands;
   readonly #timeoutMs: number;
+  readonly #acceptance: readonly CheckCommand[];
 
   constructor(options: ValidationEngineOptions) {
     this.#runner = options.runner;
     this.#commands = options.commands ?? {};
     this.#timeoutMs = options.timeoutMs ?? 10 * 60 * 1000;
+    this.#acceptance = options.acceptance ?? [];
   }
 
   /**
@@ -80,6 +85,17 @@ export class ValidationEngine {
    * (spec section 30).
    */
   planFor(taskType: TaskType, scope: TaskScope, changedFiles = 0): ValidationPlan {
+    const plan = this.#basePlan(taskType, scope, changedFiles);
+    if (this.#acceptance.length === 0) return plan;
+    // Explicit acceptance criteria apply even when an adapter claims that no
+    // files needed changing or the task classifier chooses a lightweight plan.
+    return {
+      checks: [...plan.checks, 'acceptance'],
+      rationale: `${plan.rationale}; configured acceptance criteria must also pass`,
+    };
+  }
+
+  #basePlan(taskType: TaskType, scope: TaskScope, changedFiles: number): ValidationPlan {
     if (NON_CODE_TASKS.has(taskType) && changedFiles === 0) {
       return {
         checks: [],
@@ -122,6 +138,14 @@ export class ValidationEngine {
     const skipped: ValidationCheck[] = [];
 
     for (const check of plan.checks) {
+      if (check === 'acceptance' && this.#acceptance.length > 0) {
+        for (const command of this.#acceptance) {
+          const result = await this.#runCheck(check, command, workspaceRoot);
+          results.push(result);
+          if (result.passed === null && !skipped.includes(check)) skipped.push(check);
+        }
+        continue;
+      }
       const command = this.#commands[check];
 
       if (command === undefined) {
@@ -136,7 +160,9 @@ export class ValidationEngine {
         continue;
       }
 
-      results.push(await this.#runCheck(check, command, workspaceRoot));
+      const result = await this.#runCheck(check, command, workspaceRoot);
+      results.push(result);
+      if (result.passed === null) skipped.push(check);
     }
 
     return {
@@ -214,6 +240,20 @@ export class ValidationEngine {
       durationMs,
     };
   }
+}
+
+/** A configured acceptance gate cannot be satisfied by other passing checks. */
+export function verificationVerdict(report: ValidationReport | undefined): VerificationVerdict {
+  if (report === undefined) return 'unverified';
+  if (!report.passed) return 'failed';
+  if (!report.evaluated) return 'unverified';
+  if (report.plan.checks.includes('acceptance')) {
+    const acceptance = report.results.filter((result) => result.check === 'acceptance');
+    if (acceptance.length === 0 || acceptance.some((result) => result.passed !== true)) {
+      return 'unverified';
+    }
+  }
+  return 'verified';
 }
 
 /**

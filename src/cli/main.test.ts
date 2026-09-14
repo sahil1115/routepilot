@@ -123,6 +123,27 @@ afterEach(async () => {
 });
 
 describe('routepilot help', () => {
+  it.each(['bogus', '', 'MODEL_WEAKNESS'])('rejects invalid forced failure %s', async (value) => {
+    const result = await invoke(
+      'run',
+      'Rename this variable.',
+      '--execute',
+      `--force-escalation=${value}`,
+    );
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.stderr).toContain('--force-escalation');
+  });
+
+  it('requires execute for forced escalation', async () => {
+    const result = await invoke(
+      'run',
+      'Rename this variable.',
+      '--force-escalation',
+      'model-weakness',
+    );
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.stderr).toContain('requires --execute');
+  });
   it('prints usage by default', async () => {
     const result = await invoke();
 

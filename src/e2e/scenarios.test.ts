@@ -420,7 +420,8 @@ describe('SCENARIO 7 — context too large: a model that fits is chosen', () => 
       policy: policy({ minimumSuccessProbability: 0.5 }),
     });
 
-    expect(result.outcome).toBe('succeeded');
+    // This scenario verifies model selection, and wires no validation engine.
+    expect(result.outcome).toBe('unverified');
     expect(executor.executedModelIds).toEqual(['acme/deep-1']);
   });
 

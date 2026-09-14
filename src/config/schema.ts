@@ -147,6 +147,7 @@ const providerSchema = z.strictObject({
 });
 
 const routingSchema = z.strictObject({
+  acceptance: z.array(z.string().trim().min(1)).optional(),
   minimumSuccessProbability: unitInterval.default(0.85),
   maxRisk: unitInterval.default(0.5),
   maxLatencySeconds: z.number().positive().default(900),

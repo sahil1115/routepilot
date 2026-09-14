@@ -15,7 +15,8 @@
  *    like a provider outage.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { LearnedSuccessModel } from '../learning/success-model.js';
 
 import { ModelRegistry } from '../registry/model-registry.js';
 import { RoutingEngine } from '../routing/routing-engine.js';
@@ -25,6 +26,7 @@ import {
   ScriptedCommandRunner,
   ScriptedExecutor,
   steppingClock,
+  succeeds,
   type ScriptedRun,
 } from '../../test-support/e2e-fixtures.js';
 import {
@@ -46,22 +48,29 @@ function runnerWith(options: {
   failing?: readonly string[];
   scripts?: Record<string, ScriptedRun>;
   withEngine?: boolean;
+  acceptance?: ConstructorParameters<typeof ValidationEngine>[0]['acceptance'];
+  commandRunner?: ConstructorParameters<typeof ValidationEngine>[0]['runner'];
 }) {
   const models = new ModelRegistry(LADDER);
   const executor = new ScriptedExecutor(options.scripts ?? {});
+  const learned = new LearnedSuccessModel();
+  const observe = vi.spyOn(learned, 'observe');
 
   return {
     executor,
+    observe,
     runner: new TaskRunner({
       models,
       router: new RoutingEngine(models),
       executor,
+      learned,
       clock: steppingClock(),
       ...(options.withEngine === false
         ? {}
         : {
             validation: new ValidationEngine({
-              runner: new ScriptedCommandRunner(options.failing ?? []),
+              runner: options.commandRunner ?? new ScriptedCommandRunner(options.failing ?? []),
+              acceptance: options.acceptance,
               ...(options.commands === undefined ? {} : { commands: options.commands }),
             }),
           }),
@@ -124,13 +133,32 @@ describe('a run nobody validated is not a success', () => {
     expect(result.signals?.taskCriteriaMet).toBeNull();
   });
 
-  it('still reports `succeeded` when no validation engine is wired at all', async () => {
-    // A caller that constructs a runner without validation has opted out, the
-    // way a caller can opt out of telemetry. That is different from checks
-    // being planned and silently skipped, and must not be conflated with it.
-    const result = await run(runnerWith({ withEngine: false }));
+  it.each([false, true])('does not learn from missing checks (engine: %s)', async (withEngine) => {
+    const built = runnerWith({ withEngine });
+    const result = await run(built);
+    expect(result.outcome).toBe('unverified');
+    expect(result.attempts[0]?.succeeded).toBe(false);
+    expect(result.attempts[0]?.failureType).toBeNull();
+    expect(result.escalations).toEqual([]);
+    expect(built.observe).not.toHaveBeenCalled();
+  });
 
-    expect(result.outcome).toBe('succeeded');
+  it('reports unverified for an empty validation plan', async () => {
+    const built = runnerWith({
+      scripts: Object.fromEntries(LADDER.map((model) => [model.id, succeeds([])])),
+    });
+    const result = await built.runner.run({
+      requestId: 'empty-plan',
+      task: 'Explain this code.',
+      workspaceRoot: '/workspace',
+      features: {
+        ...featuresFor(TASK),
+        task: { ...featuresFor(TASK).task, taskType: 'explanation' },
+      },
+      policy: policy(),
+    });
+    expect(result.outcome).toBe('unverified');
+    expect(built.observe).not.toHaveBeenCalled();
   });
 
   it('marks a report evaluated only when a check produced a verdict', async () => {
@@ -140,6 +168,57 @@ describe('a run nobody validated is not a success', () => {
     // Both are true, and only together do they mean anything.
     expect(skipped.passed).toBe(true);
     expect(skipped.evaluated).toBe(false);
+  });
+});
+
+describe('explicit acceptance criteria', () => {
+  it('does not learn when acceptance cannot run despite a passing suite', async () => {
+    const built = runnerWith({
+      commands: { tests: { command: 'tests', args: [] } },
+      acceptance: [{ command: 'missing', args: [] }],
+      commandRunner: {
+        run: (request) =>
+          Promise.resolve({
+            started: request.command !== 'missing',
+            exitCode: request.command === 'missing' ? null : 0,
+            stdout: '',
+            stderr: '',
+            timedOut: false,
+          }),
+      },
+    });
+    const result = await run(built);
+    expect(result.outcome).toBe('unverified');
+    expect(result.signals?.testsPassed).toBe(true);
+    expect(result.signals?.taskCriteriaMet).toBeNull();
+    expect(result.escalations).toEqual([]);
+    expect(built.observe).not.toHaveBeenCalled();
+  });
+
+  it('escalates when acceptance fails despite a passing suite', async () => {
+    const built = runnerWith({
+      commands: { tests: { command: 'npm', args: ['test'] } },
+      acceptance: [{ command: 'npm', args: ['run', 'e2e'] }],
+      failing: ['npm run e2e'],
+    });
+    const result = await run(built);
+    expect(result.attempts[0]?.failureType).toBe('MODEL_WEAKNESS');
+    expect(result.escalations[0]?.action).toBe('escalate-vertical');
+    expect(result.signals?.testsPassed).toBe(true);
+    expect(result.signals?.taskCriteriaMet).toBe(false);
+  });
+
+  it('records acceptance only after every command passes', async () => {
+    const result = await run(
+      runnerWith({
+        acceptance: [
+          { command: 'npm', args: ['run', 'e2e'] },
+          { command: 'npm', args: ['run', 'contract'] },
+        ],
+      }),
+    );
+    expect(result.outcome).toBe('succeeded');
+    expect(result.signals?.taskCriteriaMet).toBe(true);
   });
 });
 

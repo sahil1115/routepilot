@@ -53,6 +53,7 @@ import type { EscalationLimits } from '../types/escalation.js';
 import { OutcomeRecorder, emptyOutcome } from '../outcome/outcome-recorder.js';
 import { observationFromOutcome } from '../learning/success-model.js';
 import { priceModelTokens } from '../pricing.js';
+import { verificationVerdict } from '../execution/validation.js';
 
 /** Everything the runner needs wired in. */
 export interface TaskRunnerOptions {
@@ -188,18 +189,11 @@ export class TaskRunner {
       totalCost += attempt.record.cost;
       lastValidation = attempt.validation ?? lastValidation;
 
-      if (attempt.record.succeeded) {
+      if (attempt.record.failureType === null) {
         // "Nothing failed" and "something passed" are different claims, and
         // only the second is a success. A run nobody could check reports
         // `unverified` and says why.
-        // `undefined` means validation was never applicable: no engine was
-        // wired, or the plan warranted no checks. That is a caller's informed
-        // choice, and the agent's verdict is the only one available.
-        //
-        // A *present* report that evaluated nothing is the different, worse
-        // case: checks were planned, none produced a verdict, and calling that
-        // a success is the bug this distinction exists to stop.
-        const verified = attempt.validation === undefined || attempt.validation.evaluated;
+        const verified = attempt.record.succeeded;
         return this.#finish(request, decision, attempts, escalations, totalCost, {
           outcome: verified ? 'succeeded' : 'unverified',
           reason: verified
@@ -354,17 +348,10 @@ export class TaskRunner {
           ? await this.#validateAfterFailure(request)
           : undefined;
 
-    // Success requires evidence, not merely the absence of a failing check.
-    // `validation.passed` is true for a report where nothing ran, so relying on
-    // it alone reported `succeeded` on the agent's own word — which is what
-    // every `routepilot run --execute` did, because production configured no
-    // commands at all.
-    // Deliberately does NOT require `evaluated`. An unverified run must not be
-    // treated as a failure: escalating because nothing could be checked would
-    // spend money on the absence of evidence rather than on evidence of a
-    // problem. The verified/unverified distinction is carried by the run's
-    // outcome instead, where it is visible without changing what runs next.
-    const succeeded = outcome.result.status === 'completed' && (validation?.passed ?? true);
+    // Completion without evidence stops as unverified, never as a failure
+    // that would spend money on another attempt.
+    const completed = outcome.result.status === 'completed' && (validation?.passed ?? true);
+    const succeeded = completed && verificationVerdict(validation) === 'verified';
 
     const classification = this.#classifier.classify({
       signals,
@@ -392,8 +379,8 @@ export class TaskRunner {
         modelId: model.id,
         tier: model.tier,
         succeeded,
-        failureType: succeeded ? null : classification.failureType,
-        failureReason: succeeded ? null : classification.reason,
+        failureType: completed ? null : classification.failureType,
+        failureReason: completed ? null : classification.reason,
         estimatedCost,
         cost: this.#cost(model, outcome, request),
         usage,
@@ -575,7 +562,9 @@ export class TaskRunner {
     const taskOutcome = this.#toTaskOutcome(request, attempts, totalCost, end);
     const score = this.#outcomes.score(taskOutcome);
 
-    this.#learn(taskOutcome, score);
+    if (end.outcome !== 'unverified' && end.validation?.evaluated === true) {
+      this.#learn(taskOutcome, score, end.validation);
+    }
 
     return {
       requestId: request.requestId,
@@ -611,31 +600,8 @@ export class TaskRunner {
       lintPassed: checks.lint,
       buildPassed: checks.build,
       testsPassed: checks.tests,
-      // Always `null`: nothing in RoutePilot establishes that the work did what
-      // was asked, so "not evaluated" is the only honest value.
-      //
-      // This was derived from the run's own outcome, which made it circular.
-      // `succeeded` means "some check produced a verdict and nothing failed",
-      // so the dimension that means *the task was done* -- 0.2 of the weight
-      // table, second-heaviest -- restated the checks instead of adding to
-      // them. A task planning `['syntax', 'tests']` in a repository with a
-      // typecheck script and no test script is 0.1 of evidence on its own,
-      // under the 0.25 floor and rightly refused; the circular 0.2 carried it
-      // over, and a passing typecheck taught the router the model had done the
-      // work at a score of 1.0.
-      //
-      // The field stays, and the SQLite column with it, so a real acceptance
-      // check needs no schema change. It would need something more than that,
-      // which an earlier version of this comment glossed over: `outcomeRecord`
-      // reads `run.signals.taskCriteriaMet` -- this object -- so there is no
-      // caller-supplied path today. Producing one means a field on `RunRequest`
-      // that does not exist.
-      //
-      // Until then this and `userAccepted` are both permanently null, which caps
-      // achievable `evidence` at 0.65 rather than 1.0. `evidence` is a ratio
-      // against the whole table, so the floor still bites, but a reader must not
-      // have to work that out for themselves.
-      taskCriteriaMet: null,
+      // Only explicit acceptance commands establish the task criteria.
+      taskCriteriaMet: checks.acceptance,
       userCancelled: end.outcome === 'cancelled',
       escalationCount: attempts.filter((attempt) => attempt.viaEscalation).length,
       modelsUsed: [...new Set(attempts.map((attempt) => attempt.modelId))],
@@ -653,8 +619,10 @@ export class TaskRunner {
    * single model — a cancelled run, an unevaluated one, a provider outage, or a
    * task that took more than one model to finish.
    */
-  #learn(outcome: TaskOutcome, score: TaskSuccessScore): void {
-    if (this.#learned === undefined) return;
+  #learn(outcome: TaskOutcome, score: TaskSuccessScore, validation: ValidationReport): void {
+    // Failed checks are evidence too: retain negative learning while refusing
+    // runs whose checks could not establish a verdict.
+    if (this.#learned === undefined || verificationVerdict(validation) === 'unverified') return;
 
     const observation = observationFromOutcome(outcome, score);
     if (observation === null) return;
@@ -712,6 +680,7 @@ function checkResults(validation: ValidationReport | undefined): {
   lint: boolean | null;
   build: boolean | null;
   tests: boolean | null;
+  acceptance: boolean | null;
 } {
   const find = (check: string): boolean | null =>
     validation?.results.find((result) => result.check === check)?.passed ?? null;
@@ -721,17 +690,18 @@ function checkResults(validation: ValidationReport | undefined): {
     lint: find('lint'),
     build: find('build'),
     tests: find('tests'),
+    acceptance: acceptanceResult(validation),
   };
 }
 
-/** Narrow a run attempt to what the escalation engine consumes. */
 /** Why a completed run could not be verified, in one clause. */
 function describeUnverified(validation: ValidationReport | undefined): string {
-  if (validation === undefined) return 'no validation was warranted for this task';
+  if (validation === undefined) return 'no validation was run';
   if (validation.plan.checks.length === 0) return 'the plan contained no checks';
-  return `no command is configured for ${validation.skipped.join(', ')}`;
+  return `checks could not run: ${validation.skipped.join(', ')}`;
 }
 
+/** Narrow a run attempt to what the escalation engine consumes. */
 function toExecutionAttempt(attempt: RunAttempt): ExecutionAttempt {
   return {
     modelId: attempt.modelId,
@@ -751,3 +721,11 @@ function toExecutionAttempt(attempt: RunAttempt): ExecutionAttempt {
 
 /** Re-exported so callers need one import for the run types. */
 export type { FailureType };
+
+/** All configured acceptance commands must pass; any failure is decisive. */
+function acceptanceResult(validation: ValidationReport | undefined): boolean | null {
+  const results = validation?.results.filter((result) => result.check === 'acceptance') ?? [];
+  if (results.some((result) => result.passed === false)) return false;
+  if (results.length === 0 || results.some((result) => result.passed === null)) return null;
+  return true;
+}
