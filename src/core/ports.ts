@@ -132,6 +132,25 @@ export interface CommandRequest {
   readonly args: readonly string[];
   readonly cwd: string;
   readonly timeoutMs: number;
+  /**
+   * Pass `args` to Windows without the runtime's quoting, for a caller that has
+   * already quoted them itself.
+   *
+   * **This disables the escaping that stops shell metacharacters being
+   * interpreted**, so it is legitimate only where the caller both built the
+   * command line and owns the trust decision behind it — today that is
+   * `acceptanceCommands`, whose strings are user-authored configuration and
+   * which exists to run them through a shell. See `docs/SECURITY.md`.
+   *
+   * Stated on the request rather than inferred from the shape of `args`. It was
+   * inferred at first — any call whose argv began `cmd.exe /d /s /c` silently
+   * got verbatim mode — which made a security property of this port depend on
+   * an unrelated module's argument formatting, and would have applied to any
+   * future caller that happened to match.
+   *
+   * Ignored off Windows, where argv is passed as an array regardless.
+   */
+  readonly windowsPreQuoted?: boolean | undefined;
 }
 
 /** The outcome of running one command. */

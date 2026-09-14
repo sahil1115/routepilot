@@ -192,7 +192,8 @@ the fleet. Selected model ids are recorded as they always have been.
   "maxEscalationsPerTask": 2,
   "maxRetriesPerModel": 1,
   "maxExecutionTimeMs": 900000,       // optional: wall-clock cap across every attempt
-  "modelOverrideEnabled": false       // may the router override an explicit --model?
+  "modelOverrideEnabled": false,      // may the router override an explicit --model?
+  "acceptance": []                    // shell commands proving the task was done
 }
 ```
 
@@ -202,6 +203,38 @@ not a hint.
 `maxEscalationsPerTask`, `maxRetriesPerModel` and `maxExecutionTimeMs` are the
 limits `routepilot run --execute` applies during execution. Until Phase 24 the
 first two were validated and then ignored in favour of built-in defaults.
+
+### `acceptance` — proving the task was actually done
+
+Every other check is hygiene or regression: syntax, lint, build, the existing
+test suite. All of them pass for a change that compiles, breaks nothing, and
+does entirely the wrong thing. `acceptance` is where you say what _this_ task
+had to achieve.
+
+```jsonc
+"acceptance": [
+  "npm run test -- --grep 'invoice totals'",
+  "curl -s localhost:3000/health | grep -q ok"
+]
+```
+
+Rules:
+
+- **All of them must pass.** One failure fails the run, and the failure is
+  classified as `weakness.acceptance-failed`, which can escalate.
+- **A criterion that could not run leaves the run `unverified`**, never
+  `succeeded`. A command that is missing establishes nothing, and the run says
+  so rather than falling back on the other checks.
+- **They are the only thing that sets `taskCriteriaMet`.** Nothing else in
+  RoutePilot claims the task did what was asked; without acceptance commands
+  that dimension stays `null`. See [LEARNING.md](LEARNING.md).
+- They run in the workspace, after execution, alongside the other checks.
+
+> **These are run through a shell**, so pipes, `&&` and redirection work — and
+> so do shell metacharacters generally. Configuration is discovered from the
+> working directory, so a repository can ship these commands. Read
+> [SECURITY.md](SECURITY.md#process-execution) before running RoutePilot in a
+> repository you would not run `npm test` in.
 
 ---
 

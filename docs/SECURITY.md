@@ -31,6 +31,47 @@ RoutePilot **does not enable a shell to work around it.** Adapters support a
 `commandArgs` prefix instead, and the setup error explains the shim. Convenience
 did not win.
 
+### The one exception: `routing.acceptance`
+
+Acceptance criteria are the exception, and they are deliberate rather than an
+oversight in the rule above.
+
+An acceptance criterion is whatever proves _this particular task_ was done, and
+in practice that is a pipeline — `curl -s localhost:3000/health | grep -q ok`,
+or `pytest -k billing && ./scripts/smoke.sh`. An argument array cannot express
+those. A check nobody can write is a check nobody runs, and that gap is why
+`taskCriteriaMet` stayed permanently null for six phases.
+
+So each configured string is passed to `/bin/sh -c`, or on Windows to
+`cmd.exe /d /s /c` with the runtime's re-quoting suppressed. **Shell
+metacharacters in these strings are interpreted, not escaped.** That is the
+feature, not a defect in it.
+
+**The trust boundary this sits inside.** These strings come from
+`routing.acceptance` in a configuration file, and configuration is discovered
+from the working directory — `routepilot.config.json`, `.routepilot.json` or
+`config/routepilot.json`. A repository can therefore ship one, and running
+RoutePilot inside that repository runs its commands.
+
+This does not widen the boundary RoutePilot already operates on: validation
+commands come from the workspace's own `package.json` scripts, so `npm run test`
+in a cloned repository already executes whatever that repository says. Someone
+who points a coding agent at a repository has already decided to trust it. But a
+hostile repository does gain one more way to run code, and that is worth knowing
+before you run RoutePilot somewhere you would not run `npm test`.
+
+**What it is not.** No model output, adapter response, or prompt reaches a
+shell. Those are untrusted by construction and nothing in this path takes input
+from them. The exception is exactly one function, `acceptanceCommands`, and
+`src/infra/command-safety.test.ts` fails the build if a second caller appears.
+
+That guard exists because of how the first version worked: `NodeCommandRunner`
+suppressed quoting whenever a request's arguments happened to begin
+`cmd.exe /d /s /c`, so a security property of the command port depended on an
+unrelated module's argument formatting, and any future caller matching that
+shape would have inherited it silently. The permission is now stated on the
+request by the caller that knows why it is safe.
+
 ---
 
 ## Command timeouts

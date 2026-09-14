@@ -35,15 +35,13 @@ export class NodeCommandRunner implements CommandRunnerPort {
           timeout: request.timeoutMs,
           maxBuffer: this.#maxBuffer,
           windowsHide: true,
-          // No implicit shell. Acceptance commands supply cmd.exe's /s quoting;
-          // Node's CRT argument escaping would corrupt embedded quotes.
+          // No implicit shell, ever. Arguments stay arguments.
           shell: false,
-          windowsVerbatimArguments:
-            process.platform === 'win32' &&
-            request.command === 'cmd.exe' &&
-            request.args[0] === '/d' &&
-            request.args[1] === '/s' &&
-            request.args[2] === '/c',
+          // The one exception, and it is the caller's to ask for: a request
+          // that has already quoted its own command line says so explicitly.
+          // See `CommandRequest.windowsPreQuoted` for why this is not inferred
+          // from the shape of `args`.
+          windowsVerbatimArguments: request.windowsPreQuoted === true,
         },
         (error, stdout, stderr) => {
           if (error === null) {

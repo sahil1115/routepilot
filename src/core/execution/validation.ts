@@ -29,6 +29,12 @@ import type {
 export interface CheckCommand {
   readonly command: string;
   readonly args: readonly string[];
+  /**
+   * The command line is already quoted by whoever built it, so Windows must not
+   * quote it again. Set only by `acceptanceCommands`; see
+   * `CommandRequest.windowsPreQuoted`.
+   */
+  readonly windowsPreQuoted?: boolean | undefined;
 }
 
 /** Commands available for validation, by check. */
@@ -201,6 +207,7 @@ export class ValidationEngine {
       args: command.args,
       cwd: workspaceRoot,
       timeoutMs: this.#timeoutMs,
+      ...(command.windowsPreQuoted === true ? { windowsPreQuoted: true } : {}),
     });
 
     const durationMs = Date.now() - started;

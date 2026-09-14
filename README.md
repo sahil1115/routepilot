@@ -40,7 +40,7 @@ what it expects to cost.
 >   the model nothing — the run output says so in as many words.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1486 tests across 72 files**, and `npm run gate` maps every quality-gate
+> - **1517 tests across 74 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**
@@ -252,7 +252,11 @@ The ones that would matter most if you were considering using this:
    `routing.acceptance` to run task-specific acceptance commands. All must pass;
    skipped acceptance checks keep the run unverified. Without such commands,
    RoutePilot cannot establish that passing code does what was asked. Hygiene
-   checks alone still cannot train the router. See [configuration](config/README.md).
+   checks alone still cannot train the router. These commands run through a
+   shell and configuration is discovered from the working directory, so read
+   [SECURITY.md](docs/SECURITY.md#process-execution) before using them in a
+   repository you did not write. See
+   [CONFIGURATION.md](docs/CONFIGURATION.md#acceptance--proving-the-task-was-actually-done).
 
 ---
 
