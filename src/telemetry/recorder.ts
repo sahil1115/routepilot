@@ -21,14 +21,18 @@ import type { RoutingFeatures } from '../core/types/features.js';
 import type { PredictionStore } from '../core/types/calibration.js';
 import { predictionFromDecision } from '../core/calibration/tracking.js';
 import type {
+  AcceptanceResultRecord,
+  AttributionRecord,
   CandidateRecord,
   ExecutionAttemptRecord,
   OutcomeRecord,
   RequestRecord,
   RoutingRecord,
+  RunAuditStore,
   TelemetryStore,
 } from '../core/types/telemetry.js';
 
+import { ASSESSMENT_VERSION } from './schema.js';
 import { redactSummary, stableHash } from './redaction.js';
 
 /** Everything needed to record one run. */
@@ -41,7 +45,11 @@ export interface RecordRunInput {
    * production path always scores its predictions; a store without it still
    * records everything else.
    */
-  readonly store: TelemetryStore & Partial<Pick<PredictionStore, 'recordPredictions'>>;
+  readonly store: TelemetryStore &
+    Partial<Pick<PredictionStore, 'recordPredictions'>> &
+    Partial<
+      Pick<RunAuditStore, 'recordRunAssessment' | 'recordAttribution' | 'recordAcceptanceResults'>
+    >;
   readonly requestId: string;
   /** Hashed, never stored. */
   readonly prompt: string;
@@ -99,6 +107,73 @@ export function recordRun(input: RecordRunInput): void {
 
   store.recordOutcome(outcomeRecord(input, at));
   recordPrediction(input, at);
+  recordAudit(input, at);
+}
+
+/**
+ * Persist what RoutePilot concluded about the run, and on what comparison.
+ *
+ * Here rather than at the call site, for the reason `recordPrediction` is: a
+ * future caller of `recordRun` cannot forget it. Optional on the store because
+ * a caller may hold a plain `TelemetryStore`, and recording an audit it cannot
+ * hold should be a no-op rather than a crash.
+ *
+ * Both comparison scopes are stored. They answer different questions and are
+ * allowed to disagree -- an attempt that re-breaks what an earlier one fixed is
+ * a regression against its own baseline and unchanged history against the
+ * task's -- so keeping one would leave the verdict unexplainable.
+ */
+function recordAudit(input: RecordRunInput, at: number): void {
+  const { store, run, requestId } = input;
+  if (store.recordRunAssessment === undefined || store.recordAttribution === undefined) return;
+
+  const rows: AttributionRecord[] = [];
+  const acceptance: AcceptanceResultRecord[] = [];
+
+  for (const attempt of run.attempts) {
+    for (const [scope, report] of [
+      ['task', attempt.taskAttribution],
+      ['attempt', attempt.attemptAttribution],
+    ] as const) {
+      for (const comparison of report.comparisons) {
+        rows.push({
+          requestId,
+          attemptIndex: attempt.index,
+          scope,
+          check: comparison.check,
+          baseline: comparison.baseline,
+          after: comparison.after,
+          attribution: comparison.attribution,
+        });
+      }
+    }
+
+    // Each configured criterion by position. The comparison above aggregates
+    // them -- rightly, since all must pass -- which cannot say *which* one did
+    // not, and that is the question an audit of a failed task actually has.
+    attempt.acceptanceResults.forEach((passed, ordinal) => {
+      acceptance.push({ requestId, attemptIndex: attempt.index, ordinal, passed });
+    });
+  }
+
+  if (run.learning !== null) {
+    // Written before the rows it counts, so a reader that finds fewer than this
+    // knows the later write failed rather than that there was nothing to write.
+    store.recordRunAssessment({
+      attributionRows: rows.length,
+      requestId,
+      baselineMode: run.baselineMode,
+      baselineObserved: run.taskAttribution?.baselineObserved ?? false,
+      learningEligibility: run.learning.eligibility,
+      learningAttempted: run.learning.attempted,
+      learningPersisted: run.learning.persisted,
+      assessmentVersion: ASSESSMENT_VERSION,
+      recordedAt: at,
+    });
+  }
+
+  store.recordAttribution(rows);
+  store.recordAcceptanceResults?.(acceptance);
 }
 
 /**
@@ -123,13 +198,22 @@ function recordPrediction(input: RecordRunInput, at: number): void {
   const { store, run } = input;
   if (store.recordPredictions === undefined) return;
   if (run.outcome === 'unverified') return;
-  if (run.signals === null || run.score === null) return;
+  if (run.attributable === null) return;
 
-  const record = predictionFromDecision(run.decision, run.signals, run.score, {
-    requestId: input.requestId,
-    scope: input.features.task.scope,
-    at,
-  });
+  // The narrowed view, the same one learning was given. `run.score` is what
+  // validation observed, which includes failures that pre-date the attempt --
+  // grading a prediction about *this model* against those would score it for
+  // the state of someone's repository.
+  const record = predictionFromDecision(
+    run.decision,
+    run.attributable.outcome,
+    run.attributable.score,
+    {
+      requestId: input.requestId,
+      scope: input.features.task.scope,
+      at,
+    },
+  );
   if (record === null) return;
 
   store.recordPredictions([record]);

@@ -111,6 +111,24 @@ describe('a repository signature in the text does not outrank a proven regressio
     expect(verdict.signals).toContain('text.repository');
   });
 
+  it('does not mask a failed acceptance criterion', () => {
+    // A criterion is the user's own statement of what "done" means. A pattern
+    // matched in some other check's output is weaker evidence than that, and
+    // telling them to repair their repository when the check they wrote to
+    // judge the task is the thing that failed is the same masking rule 7b
+    // avoids -- reached by a different route.
+    const verdict = classifier.classify(
+      evidenceOf(
+        ['tests', 'acceptance'],
+        { attribution: attribution({ preexistingOnly: true, acceptanceFailed: true }) },
+        MISSING_MODULE,
+      ),
+    );
+
+    expect(verdict.failureType).toBe('MODEL_WEAKNESS');
+    expect(verdict.signals).toContain('weakness.acceptance-failed');
+  });
+
   it('is the model’s doing when the check was passing before', () => {
     // The model removed the dependency. The text is identical; only the
     // comparison can tell the two apart, and it now gets to.
@@ -211,5 +229,51 @@ describe('the world outranks all of it', () => {
 
     expect(verdict.failureType).toBe(expected);
     expect(verdict.modelAttributable).toBe(false);
+  });
+});
+
+describe('a model the provider will not serve is not a mystery', () => {
+  const REFUSED =
+    "There's an issue with the selected model (haiku-4-5). It may not exist or you " +
+    'may not have access to it. Run --model to pick a different model.';
+
+  it('passes on the adapter’s own account instead of calling it unexplained', () => {
+    // Observed in a real verification run. The adapter said precisely what was
+    // wrong and RoutePilot reported "the failure could not be explained", then
+    // retried the identical impossible request before giving up.
+    const verdict = classifier.classify({
+      signals: emptySignals(),
+      adapterErrorSummary: REFUSED,
+    });
+
+    expect(verdict.failureType).toBe('PROVIDER_FAILURE');
+    expect(verdict.signals).toContain('text.model-unavailable');
+    // And it is not the model's fault in the sense learning cares about.
+    expect(verdict.modelAttributable).toBe(false);
+  });
+
+  it.each([
+    'Unknown model: gpt-9',
+    'The model claude-x does not exist',
+    'invalid model specified',
+    'you do not have access to this model',
+  ])('recognises "%s"', (summary) => {
+    expect(
+      classifier.classify({ signals: emptySignals(), adapterErrorSummary: summary }).failureType,
+    ).toBe('PROVIDER_FAILURE');
+  });
+
+  it('does not let a test suite imitate the claim', () => {
+    // The same rule the budget pattern now follows. A suite that prints
+    // "unknown model" while failing knows nothing about model availability.
+    const verdict = classifier.classify(
+      evidenceOf(
+        ['tests'],
+        { attribution: attribution({ newRegression: true }) },
+        'Unknown model: fixture',
+      ),
+    );
+
+    expect(verdict.failureType).toBe('MODEL_WEAKNESS');
   });
 });

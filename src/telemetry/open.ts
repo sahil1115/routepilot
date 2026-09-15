@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import type { PredictionStore } from '../core/types/calibration.js';
 import type { ShadowStore } from '../core/types/shadow.js';
 import type { LearningStore } from '../core/types/learning.js';
-import type { TelemetryStore } from '../core/types/telemetry.js';
+import type { RunAuditStore, TelemetryStore } from '../core/types/telemetry.js';
 import { NullTelemetryStore } from './null-store.js';
 import { SqliteTelemetryStore, SqliteUnavailableError, type SqliteLoader } from './sqlite-store.js';
 
@@ -43,7 +43,11 @@ export function defaultStorageDirectory(): string {
  * without recorded outcomes would have nothing to learn from, so splitting them
  * would only mean two ways for the same thing to be switched off.
  */
-export type LocalStore = TelemetryStore & LearningStore & PredictionStore & ShadowStore;
+export type LocalStore = TelemetryStore &
+  LearningStore &
+  PredictionStore &
+  ShadowStore &
+  RunAuditStore;
 
 /** Open the configured store, falling back to a no-op store on any problem. */
 export async function openTelemetryStore(options: OpenTelemetryOptions): Promise<LocalStore> {

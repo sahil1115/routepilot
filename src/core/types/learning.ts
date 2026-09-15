@@ -102,11 +102,79 @@ export interface LearnedEstimate {
  * The model holds statistics in memory and writes through, so routing never
  * waits on I/O and a failed write cannot fail a user's task.
  */
+/** Whether an outcome may train the router, and if not, which rule refused it. */
+export const ADMISSION_REASONS = [
+  'admitted',
+  /** The failure was not the model's -- an outage, a cancellation, the repository. */
+  'not-model-attributable',
+  /** Nothing was evaluated, so there is no result to learn from. */
+  'no-score',
+  /** Something was checked, but too little of it. See {@link MINIMUM_EVIDENCE}. */
+  'insufficient-evidence',
+  /** Only hygiene ran. See {@link SUBSTANTIVE_CHECKS}. */
+  'no-substantive-evidence',
+  /** More than one model worked on it, so credit cannot be assigned. */
+  'escalated',
+  'multiple-models',
+  /**
+   * The run itself established nothing, so its outcome was never offered.
+   *
+   * Determined by the caller rather than by {@link admissionReason}, which sees
+   * only the outcome record. It is named here so a recorded refusal can always
+   * say which rule applied, wherever that rule lives.
+   */
+  'unverified',
+  /** Learning was switched off, so nothing was offered at all. */
+  'learning-disabled',
+] as const;
+
+/** Whether an outcome may train the router, and if not, which rule refused it. */
+export type AdmissionReason = (typeof ADMISSION_REASONS)[number];
+
+/**
+ * What became of one run's evidence, as three separate facts.
+ *
+ * They are separate because they fail separately, and a single "did we learn
+ * from this" flag cannot say which. Perfectly good evidence teaches nothing
+ * when learning is switched off; an attempted update teaches nothing durable
+ * when the write fails; and a refused one never reached either question.
+ * Collapsing them makes an audit unable to distinguish "we chose not to" from
+ * "we tried and it did not stick".
+ */
+export interface LearningRecord {
+  /** Whether the evidence qualified, and which rule refused it when it did not. */
+  readonly eligibility: AdmissionReason;
+  /**
+   * Whether a learner existed and an update was actually offered to it.
+   *
+   * False whenever learning is switched off, or the evidence was refused.
+   */
+  readonly attempted: boolean;
+  /**
+   * Whether the update is known to have reached durable storage.
+   *
+   * `null` when nothing was attempted, so there is nothing to have stored. It
+   * is never inferred from an update returning: the in-memory buckets are
+   * changed before the store is asked, and a failed write is reported and then
+   * swallowed.
+   */
+  readonly persisted: boolean | null;
+}
+
 export interface LearningStore {
   /** Whether this store actually persists anything. */
   readonly enabled: boolean;
   /** Load every bucket. Order is not significant; the model sorts. */
   loadLearnedStats(): readonly LearnedStats[];
-  /** Insert or replace the given buckets. */
-  saveLearnedStats(stats: readonly LearnedStats[]): void;
+  /**
+   * Insert or replace the given buckets.
+   *
+   * Returns whether they reached durable storage. A store that persists nothing
+   * answers `false`, and so does a write that failed -- SQLite reports such a
+   * failure and then swallows it, so without this a caller could only ever
+   * assume. "The learner was updated" and "the update survives a restart" are
+   * different claims, and telemetry should not make the second on the strength
+   * of the first.
+   */
+  saveLearnedStats(stats: readonly LearnedStats[]): boolean;
 }

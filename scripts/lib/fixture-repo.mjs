@@ -21,19 +21,23 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
 /** The manifest, with or without a script for validation to find. */
-function manifest(withTestScript) {
+function manifest(withTestScript, extraScripts = {}) {
   return `${JSON.stringify(
     {
       name: 'routepilot-agent-fixture',
       version: '0.0.0',
       private: true,
       type: 'module',
-      scripts: withTestScript ? { test: 'node test.mjs' } : {},
+      scripts: {
+        ...(withTestScript ? { test: 'node test.mjs' } : {}),
+        ...extraScripts,
+      },
     },
     null,
     2,
@@ -58,6 +62,62 @@ const TEST =
   "assert.equal(multiply(2, 3), 6, 'multiply(2, 3) should be 6');\n\n" +
   "console.log('all tests passed');\n";
 
+/**
+ * A second suite that fails for a reason nothing in the task touches.
+ *
+ * Scenario 1 needs a red check the agent cannot fix even by doing its job
+ * perfectly, so attribution has something to correctly *decline* to blame on the
+ * model. Note the granularity it exercises: the check is `npm test`, so
+ * RoutePilot sees one command failing before and after -- never which assertion
+ * inside it.
+ */
+const UNRELATED_FAILURE = [
+  // No import: this is appended to `TEST`, which already binds `assert`.
+  // Declaring it twice is a SyntaxError, and the suite would then fail for a
+  // reason that has nothing to do with the scenario -- looking identical to the
+  // inherited failure it is meant to stand for.
+  '',
+  '// Nothing in this repository can make this pass. It stands in for the',
+  '// unrelated red test that every real codebase has one of.',
+  "assert.equal(1, 2, 'an unrelated expectation nobody asked to fix');",
+  '',
+].join('\n');
+
+/**
+ * A check that passes now and fails the moment the calculator is edited.
+ *
+ * Scenario 2 wants a regression the run introduces. A real agent asked to fix a
+ * bug will not reliably break something else on demand, so this **plants** one:
+ * the source length is pinned, so any edit trips it. That proves the
+ * before/after comparison is wired through the production path, and is
+ * explicitly not evidence that a model naturally causes regressions.
+ */
+function guard(sourceHash) {
+  return [
+    "import { createHash } from 'node:crypto';",
+    "import { readFile } from 'node:fs/promises';",
+    '',
+    "const source = await readFile(new URL('./src/calculator.mjs', import.meta.url), 'utf8');",
+    "const digest = createHash('sha256').update(source).digest('hex');",
+    `if (digest !== '${sourceHash}') {`,
+    "  console.error('calculator.mjs was modified; this pinned check fails by design');",
+    '  process.exit(1);',
+    '}',
+    "console.log('guard passed');",
+    '',
+  ].join('\n');
+}
+
+/** Proves the *task* was done, independently of the regression suite. */
+const ACCEPTANCE_CHECK = [
+  "import assert from 'node:assert/strict';",
+  "import { add } from './src/calculator.mjs';",
+  '',
+  "assert.equal(add(2, 3), 5, 'add must sum its arguments');",
+  "console.log('the bug is fixed');",
+  '',
+].join('\n');
+
 const README =
   '# Fixture repository\n\nA throwaway workspace for verifying RoutePilot.\n' +
   'It contains one deliberate defect in `src/calculator.mjs`. Nothing here is real.\n';
@@ -76,6 +136,16 @@ export const FIXTURE_DEFECT =
  */
 export async function createFixtureRepo(options = {}) {
   const withTestScript = options.withoutTestScript !== true;
+  const {
+    /** Ship a second, always-failing suite the task has nothing to do with. */
+    withUnrelatedFailure = false,
+    /** Ship a check pinned to the current source, so any edit breaks it. */
+    withPinnedGuard = false,
+    /** Ship a task-specific acceptance check, failing until the bug is fixed. */
+    withAcceptanceCheck = false,
+    /** Extra manifest scripts, so a fixture can decide which checks exist. */
+    scripts = {},
+  } = options;
   const dir = join(
     tmpdir(),
     `routepilot-fixture-${String(process.pid)}-${String(Date.now())}-${String(
@@ -84,10 +154,16 @@ export async function createFixtureRepo(options = {}) {
   );
 
   const files = {
-    'package.json': manifest(withTestScript),
+    'package.json': manifest(withTestScript, scripts),
     'src/calculator.mjs': SOURCE,
-    'test.mjs': TEST,
+    // The unrelated failure is appended to the suite RoutePilot actually runs:
+    // a separate file nothing invokes would prove nothing.
+    'test.mjs': withUnrelatedFailure ? `${TEST}\n${UNRELATED_FAILURE}` : TEST,
     'README.md': README,
+    ...(withPinnedGuard
+      ? { 'guard.mjs': guard(createHash('sha256').update(SOURCE).digest('hex')) }
+      : {}),
+    ...(withAcceptanceCheck ? { 'acceptance.mjs': ACCEPTANCE_CHECK } : {}),
   };
 
   for (const [relative, contents] of Object.entries(files)) {
@@ -107,6 +183,16 @@ export async function createFixtureRepo(options = {}) {
     async testsPass() {
       try {
         await run(process.execPath, ['test.mjs'], { cwd: dir, timeout: 60_000, shell: false });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    /** Run one of the fixture's own scripts directly. */
+    async scriptPasses(relative) {
+      try {
+        await run(process.execPath, [relative], { cwd: dir, timeout: 60_000, shell: false });
         return true;
       } catch {
         return false;

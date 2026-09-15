@@ -30,6 +30,7 @@
  */
 
 import type {
+  AdmissionReason,
   LearnedEstimate,
   LearnedLevel,
   LearnedStats,
@@ -126,7 +127,9 @@ export class NullLearningStore implements LearningStore {
   loadLearnedStats(): readonly LearnedStats[] {
     return [];
   }
-  saveLearnedStats(_stats: readonly LearnedStats[]): void {}
+  saveLearnedStats(_stats: readonly LearnedStats[]): boolean {
+    return false;
+  }
 }
 
 /** In-memory statistics keyed by the finest granularity. */
@@ -209,7 +212,7 @@ export class LearnedSuccessModel {
    * `at` is supplied rather than read from a clock so that a replay is
    * reproducible and the estimate path stays free of time.
    */
-  observe(observation: Observation, at: number): void {
+  observe(observation: Observation, at: number): boolean {
     if (
       !Number.isFinite(observation.success) ||
       observation.success < 0 ||
@@ -227,7 +230,10 @@ export class LearnedSuccessModel {
     };
     this.#buckets.set(key, updated);
 
-    this.#store.saveLearnedStats([{ ...toContext(key), ...updated }]);
+    // Reported, not assumed. The bucket above is already updated in memory
+    // whatever the store says, so a caller that wants to claim the update
+    // survives a restart has to be told, not left to infer it.
+    return this.#store.saveLearnedStats([{ ...toContext(key), ...updated }]);
   }
 
   /** Record many observations, persisting once. */
@@ -471,19 +477,48 @@ function isUsable(stats: LearnedStats): boolean {
  *   credit would be inventing data; assigning it to one of them would be worse.
  *   This is a real limitation of Phase 10, not an oversight.
  */
+export type { AdmissionReason };
+export { ADMISSION_REASONS } from '../types/learning.js';
+
+/**
+ * The single evidence gate, shared by learning and calibration.
+ *
+ * `observationFromOutcome` is implemented on top of this and
+ * `predictionFromDecision` consults it, so the two cannot drift. They were
+ * written to refuse the same things for the same reasons and Phase 27 split
+ * them by adding a rule to one and not the other; the comment claiming parity
+ * is what failed, so the predicate is shared instead of described.
+ *
+ * It answers only "is this evidence about a single model good enough". Whether
+ * a learner existed, and whether an update survived, are separate questions
+ * with separate answers -- collapsing them is how "we learned from this" came
+ * to mean three different things.
+ */
+export function admissionReason(outcome: TaskOutcome, score: TaskSuccessScore): AdmissionReason {
+  // "Nothing was checked" is asked first, and deliberately. `score()` reports
+  // `modelAttributable: false` whenever it evaluated nothing, so the other order
+  // -- which is the one this grew out of -- answered every unevaluated run with
+  // "not the model's fault" and left `no-score` unreachable. Both refuse; only
+  // one of them tells an auditor what actually happened.
+  if (score.score === null) return 'no-score';
+  if (!score.modelAttributable) return 'not-model-attributable';
+  if (score.evidence < MINIMUM_EVIDENCE) return 'insufficient-evidence';
+  if (!hasSubstantiveEvidence(outcome)) return 'no-substantive-evidence';
+  if (outcome.escalationCount > 0) return 'escalated';
+  if (outcome.modelsUsed.length !== 1) return 'multiple-models';
+  return 'admitted';
+}
+
 export function observationFromOutcome(
   outcome: TaskOutcome,
   score: TaskSuccessScore,
 ): Observation | null {
-  if (!score.modelAttributable) return null;
-  if (score.score === null) return null;
-  if (score.evidence < MINIMUM_EVIDENCE) return null;
-  if (!hasSubstantiveEvidence(outcome)) return null;
-  if (outcome.escalationCount > 0) return null;
-  if (outcome.modelsUsed.length !== 1) return null;
+  if (admissionReason(outcome, score) !== 'admitted') return null;
 
+  // Both are guaranteed by the gate above and restated for the type checker,
+  // which cannot see through the call. Runtime-redundant, never wrong.
   const modelId = outcome.modelsUsed[0];
-  if (modelId === undefined) return null;
+  if (modelId === undefined || score.score === null) return null;
 
   return {
     modelId,

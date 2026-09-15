@@ -300,7 +300,75 @@ export const MIGRATIONS: readonly Migration[] = [
          ON attempt_cost_reconciliation (model_id, cost_source)`,
     ],
   },
+  {
+    version: 8,
+    description: 'attribution audit: per-check comparisons and what became of the evidence',
+    statements: [
+      // Side tables, as migration 7 established: SQLite has no idempotent ADD
+      // COLUMN, and a run recorded before this existed has no attribution --
+      // which absent rows say correctly, where a defaulted column would not.
+      //
+      // `scope` is part of the key. Task-level and attempt-level comparisons of
+      // the same check answer different questions and routinely disagree, so
+      // keying without it would have one silently overwrite the other.
+      `CREATE TABLE IF NOT EXISTS attempt_attribution (
+        request_id TEXT NOT NULL,
+        attempt_index INTEGER NOT NULL,
+        scope TEXT NOT NULL,
+        check_name TEXT NOT NULL,
+        baseline INTEGER,
+        after_run INTEGER,
+        attribution TEXT NOT NULL,
+        PRIMARY KEY (request_id, attempt_index, scope, check_name)
+      )`,
+
+      // One row per run. Nullable only where the fact itself is unknown:
+      // `learning_persisted` is null when nothing was attempted, so there is
+      // nothing that could have been stored.
+      `CREATE TABLE IF NOT EXISTS run_assessment (
+        request_id TEXT PRIMARY KEY,
+        baseline_mode TEXT NOT NULL,
+        baseline_observed INTEGER NOT NULL,
+        learning_eligibility TEXT NOT NULL,
+        learning_attempted INTEGER NOT NULL,
+        learning_persisted INTEGER,
+        -- How many attribution rows this run should have. Written first, so a
+        -- reader can tell "no comparisons were made" from "the write that
+        -- carried them failed" -- the two are indistinguishable from an empty
+        -- result, and the two writes are independent.
+        attribution_rows INTEGER NOT NULL,
+        assessment_version INTEGER NOT NULL,
+        recorded_at INTEGER NOT NULL
+      )`,
+
+      // Each configured acceptance command, by position in `routing.acceptance`.
+      // The comparison above aggregates them into one `acceptance` verdict --
+      // correctly, since all of them must pass -- which loses *which* criterion
+      // failed. Position is the identity: the command text is configuration and
+      // does not belong in telemetry.
+      `CREATE TABLE IF NOT EXISTS acceptance_results (
+        request_id TEXT NOT NULL,
+        attempt_index INTEGER NOT NULL,
+        ordinal INTEGER NOT NULL,
+        passed INTEGER,
+        PRIMARY KEY (request_id, attempt_index, ordinal)
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_assessment_eligibility
+         ON run_assessment (learning_eligibility, recorded_at)`,
+    ],
+  },
 ];
+
+/**
+ * Which generation of the attribution rules a stored assessment came from.
+ *
+ * Statistics gathered before this existed were trained under rules that blamed
+ * a model for failures it inherited. They are kept -- discarding a user's
+ * history unasked would be worse than labelling it -- and stamped, so nothing
+ * later mistakes them for evidence gathered under the current rules.
+ */
+export const ASSESSMENT_VERSION = 1;
 
 /** The schema version this build expects. */
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -151,9 +151,11 @@ export class InMemoryLearningStore implements LearningStore {
     return [...this.#rows.values()].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
   }
 
-  saveLearnedStats(stats: readonly LearnedStats[]): void {
+  saveLearnedStats(stats: readonly LearnedStats[]): boolean {
     this.saveCount += 1;
     for (const entry of stats) this.#rows.set(keyOf(entry), entry);
+    // It keeps the rows, so it can honestly say they were stored.
+    return true;
   }
 
   /** Total rows held. */

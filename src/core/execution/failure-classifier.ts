@@ -65,6 +65,27 @@ const BUDGET_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
+ * A model the provider will not serve.
+ *
+ * Matched against the adapter's own error summary only. A tool that refuses a
+ * model name says so precisely -- "it may not exist or you may not have access
+ * to it" -- and that is the single most actionable message RoutePilot can pass
+ * on. Classified as `UNKNOWN` it became "the failure could not be explained",
+ * which is the opposite of true, and the run then retried the identical
+ * impossible request before giving up.
+ *
+ * Validation output does not vote on this, for the reason it no longer votes on
+ * budgets: a test suite knows nothing about which models an account can reach,
+ * and its prose should not be able to imitate the claim.
+ */
+const MODEL_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
+  /model.{0,60}(does ?n[o']t exist|not exist|is not available|unavailable|not found)/i,
+  /(do|does) ?n[o']t have access to (it|this|that|the model)/i,
+  /(unknown|invalid|unsupported) model/i,
+  /model.{0,40}not (supported|recognis|recogniz)/i,
+];
+
+/**
  * Environment signatures.
  *
  * Deliberately broad. Misclassifying an environment failure as model weakness
@@ -273,6 +294,15 @@ export class FailureClassifier {
       );
     }
 
+    // 5b. A model the provider will not serve. The adapter names it exactly, so
+    //     passing that on beats any inference -- and retrying it, which is what
+    //     `UNKNOWN` led to, cannot succeed however many times it is tried.
+    if (matches(evidence.adapterErrorSummary ?? '', MODEL_UNAVAILABLE_PATTERNS)) {
+      return build('PROVIDER_FAILURE', 0.9, 'the provider will not serve the selected model', [
+        'text.model-unavailable',
+      ]);
+    }
+
     // 6. Textual signatures about the world. Environment and provider only;
     //    the repository signature waits until attribution has been consulted.
     for (const rule of PATTERN_RULES) {
@@ -292,7 +322,20 @@ export class FailureClassifier {
     //     to have broken something that was passing. "Cannot find module" reads
     //     the same whether the dependency was always absent or the model
     //     removed it, and only the comparison can tell those apart.
-    if (!prior.newRegression && matches(text, REPOSITORY_TEXT.patterns)) {
+    //
+    //     It also yields to a failed acceptance criterion. A criterion is the
+    //     user's own statement of what "done" means, and a pattern matched in
+    //     some other check's output is weaker evidence than that -- reporting
+    //     "fix your repository first" when the thing that failed is the check
+    //     they wrote to judge the task is the same masking that rule 7b avoids.
+    //
+    //     It does *not* yield to tool churn or repeated failures, which a broken
+    //     repository plausibly causes rather than being excused by.
+    if (
+      !prior.newRegression &&
+      !validationCheckFailed(evidence, 'acceptance') &&
+      matches(text, REPOSITORY_TEXT.patterns)
+    ) {
       return build(REPOSITORY_TEXT.failureType, 0.8, REPOSITORY_TEXT.reason, [
         REPOSITORY_TEXT.rule,
       ]);

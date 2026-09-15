@@ -221,6 +221,37 @@ describes the task being asked for, so it is _expected_ to fail before the run �
 "fix the login bug" ships a check that proves the bug is there. Comparing it
 against a baseline would turn the evidence of success into a regression.
 
+#### What it costs
+
+One extra pass of your build and test commands per task. That is wall-clock, not
+model spend: no provider is called, so it costs time rather than money. How much
+time is entirely your suite's — RoutePilot has not measured it against any real
+repository.
+
+Two further costs, stated plainly:
+
+- **Your commands run twice, side effects and all.** RoutePilot does not
+  establish that they are free of them. See
+  [SECURITY.md](SECURITY.md#baseline-validation-runs-your-commands-a-second-time).
+- **Some baselines are never used.** A task RoutePilot classifies as explanation
+  or investigation is baselined anyway, and if the agent then changes nothing
+  there is no post-run validation to compare against, so that pass bought
+  nothing.
+
+#### Why it is not skipped automatically
+
+The obvious optimisation — skip the baseline when the task looks like it will not
+change anything — was considered and rejected. The plan RoutePilot draws up says
+what it will check _if_ nothing changes; it does not say nothing _will_. An
+explanation task that unexpectedly edits files still gets validated afterwards,
+and skipping its baseline would remove attribution at precisely the moment the
+prediction turned out to be wrong — silently, and only in the case where it
+mattered.
+
+Trading correctness for speed on an unverifiable guess is the wrong direction for
+a component whose entire purpose is to stop RoutePilot asserting things nobody
+checked. `"skip"` remains available as an explicit, informed choice.
+
 `modelOverrideEnabled` defaults to **false**. An explicit choice is a decision,
 not a hint.
 
@@ -269,6 +300,31 @@ Rules:
   RoutePilot claims the task did what was asked; without acceptance commands
   that dimension stays `null`. See [LEARNING.md](LEARNING.md).
 - They run in the workspace, after execution, alongside the other checks.
+- **They are excluded from baseline comparison.** A criterion describes the task
+  being asked for, so it is expected to fail before the run; `FAIL` then `PASS`
+  is the evidence of success, not a regression.
+
+#### Why this matters for "fix the failing test"
+
+Without acceptance commands, RoutePilot cannot tell these two situations apart:
+
+|                               | Before           | After       | What it means               |
+| ----------------------------- | ---------------- | ----------- | --------------------------- |
+| You asked it to fix the suite | `npm test` fails | still fails | the task was not done       |
+| The suite was failing already | `npm test` fails | still fails | nothing to do with the task |
+
+Both look identical to a comparison of check results, because the checks are the
+same and so are the verdicts. The difference is _intent_, which lives in your
+head and in the task text, not in an exit code.
+
+RoutePilot errs toward not spending. A check that was already failing does not,
+on its own, buy a more capable model — otherwise every repository with one
+unrelated red test would pay for an escalation on every task. So in the first row
+above it reports what it saw and asks, rather than escalating.
+
+An acceptance command resolves it. It states what _this_ task had to achieve, so
+a failure is attributable to the attempt even though the regression suite was
+red the whole time — and that failure does escalate.
 
 > **These are run through a shell**, so pipes, `&&` and redirection work — and
 > so do shell metacharacters generally. Configuration is discovered from the

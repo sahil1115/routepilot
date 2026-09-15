@@ -301,3 +301,206 @@ describe('a missing observation is unknown, never stale', () => {
     expect(retried?.attemptAttribution.baselineObserved).toBe(true);
   });
 });
+
+describe('a task that was not expected to change anything still gets a baseline', () => {
+  it('keeps attribution when an explanation task edits files after all', async () => {
+    // The optimisation that was considered and rejected. The validation plan
+    // says what will be checked *if* nothing changes; it does not say nothing
+    // will. Skipping the baseline for a task that looks read-only removes
+    // attribution at precisely the moment the guess turns out wrong -- silently,
+    // and only in the case where it mattered.
+    const EXPLAIN = 'Explain how the session handling works.';
+    const commands = new ScriptedCommandRunner([]);
+    const models = new ModelRegistry([cheapModel(), mediumModel()]);
+    const executor = new ScriptedExecutor(
+      {},
+      {
+        // It was asked to explain, and edited something anyway.
+        ...succeeds(['src/session.ts']),
+        afterExecute: () => commands.setFailing(['npm run test']),
+      },
+    );
+
+    const result = await new TaskRunner({
+      models,
+      router: new RoutingEngine(models),
+      executor,
+      clock: steppingClock(),
+      validation: new ValidationEngine({ runner: commands, commands: { tests: TESTS } }),
+    }).run({
+      requestId: 'explanation-that-edited',
+      task: EXPLAIN,
+      workspaceRoot: '/workspace',
+      features: featuresFor(EXPLAIN),
+      policy: policy({ minimumSuccessProbability: 0.5 }),
+    });
+
+    const first = result.attempts[0];
+    expect(first).toBeDefined();
+    // The suite was green beforehand and is red now, and that was observed --
+    // rather than being unknown because nobody thought it worth checking.
+    expect(of(first?.attemptAttribution ?? null)).toBe('new-failure');
+    expect(first?.attemptAttribution.baselineObserved).toBe(true);
+  });
+});
+
+describe('edits from an abandoned execution do not escape validation', () => {
+  it('validates when any execution touched the workspace', async () => {
+    // `result.changedFiles` describes only the execution that produced the
+    // result. An execution that edits and fails, followed by a retry that
+    // completes having changed nothing, reports an untouched workspace -- and
+    // for a task whose plan is empty when nothing changed, that means no checks
+    // run at all and the edits are never looked at.
+    const EXPLAIN = 'Explain how the session handling works.';
+    const commands = new ScriptedCommandRunner([]);
+    const models = new ModelRegistry([cheapModel()]);
+
+    const executor: ExecutorPort = {
+      execute: () =>
+        Promise.resolve({
+          // The final execution changed nothing...
+          result: { status: 'completed' as const, changedFiles: [] },
+          adapterId: 'scripted',
+          events: [],
+          adapterAttempts: 2,
+          // ...but an earlier one did, and its edits are still on disk.
+          touchedWorkspace: true,
+        }),
+    };
+
+    const result = await new TaskRunner({
+      models,
+      router: new RoutingEngine(models),
+      executor,
+      clock: steppingClock(),
+      validation: new ValidationEngine({ runner: commands, commands: { tests: TESTS } }),
+    }).run({
+      requestId: 'abandoned-edits',
+      task: EXPLAIN,
+      workspaceRoot: '/workspace',
+      features: featuresFor(EXPLAIN),
+      policy: policy({ minimumSuccessProbability: 0.5 }),
+    });
+
+    // The suite ran. Without the carried flag the plan would have been empty
+    // and this would be `unverified` with nothing checked.
+    expect(result.signals?.testsPassed).not.toBeNull();
+    expect(result.attempts[0]?.attemptAttribution.comparisons.length).toBeGreaterThan(0);
+  });
+});
+
+describe('a stated baseline is the task’s starting point, not every attempt’s', () => {
+  it('still attributes a re-break to the attempt that caused it', async () => {
+    // The override replaced the baseline on *every* attempt, so an escalation
+    // chain became unattributable: one attempt repairs a check, the next
+    // re-breaks it, and comparing the second against the task's starting state
+    // reads that as inherited.
+    const commands = new ScriptedCommandRunner(['npm run test']);
+    const models = new ModelRegistry([cheapModel(), mediumModel()]);
+    const executor = new ScriptedExecutor({
+      [cheapModel().id]: {
+        ...succeeds(['src/session.ts']),
+        afterExecute: () => commands.setFailing(['npm run e2e']),
+      },
+      [mediumModel().id]: {
+        ...succeeds(['src/session.ts']),
+        afterExecute: () => commands.setFailing(['npm run test', 'npm run e2e']),
+      },
+    });
+
+    const result = await new TaskRunner({
+      models,
+      router: new RoutingEngine(models),
+      executor,
+      clock: steppingClock(),
+      repositoryBrokenBeforeRun: true,
+      validation: new ValidationEngine({
+        runner: commands,
+        commands: { tests: TESTS },
+        acceptance: [{ command: 'npm', args: ['run', 'e2e'] }],
+      }),
+    }).run({
+      requestId: 'stated-then-observed',
+      task: TASK,
+      workspaceRoot: '/workspace',
+      features: featuresFor(TASK),
+      policy: policy({ minimumSuccessProbability: 0.5 }),
+    });
+
+    const second = result.attempts[1];
+    expect(second).toBeDefined();
+    // The task did start broken, and that stays true...
+    expect(of(second?.taskAttribution ?? null)).toBe('preexisting-failure');
+    // ...but this attempt began with a green suite and broke it.
+    expect(of(second?.attemptAttribution ?? null)).toBe('new-failure');
+  });
+
+  it('does not claim a stated baseline was observed', async () => {
+    // `baselineObserved` is what an audit reads to know whether anyone looked.
+    // Claiming observation for a value the caller supplied would put a
+    // falsehood into the one table that exists to be trusted.
+    const models = new ModelRegistry([cheapModel()]);
+    const result = await new TaskRunner({
+      models,
+      router: new RoutingEngine(models),
+      executor: new ScriptedExecutor({}, succeeds(['src/session.ts'])),
+      clock: steppingClock(),
+      repositoryBrokenBeforeRun: true,
+      validation: new ValidationEngine({
+        runner: new ScriptedCommandRunner(['npm run test']),
+        commands: { tests: TESTS },
+      }),
+    }).run({
+      requestId: 'stated-provenance',
+      task: TASK,
+      workspaceRoot: '/workspace',
+      features: featuresFor(TASK),
+      policy: policy({ minimumSuccessProbability: 0.5 }),
+    });
+
+    expect(result.taskAttribution?.baselineObserved).toBe(false);
+    // The comparison still works -- the verdicts are stated, not absent.
+    expect(of(result.taskAttribution)).toBe('preexisting-failure');
+  });
+});
+
+describe('a failed attempt keeps the adapter’s own account of why', () => {
+  it('does not discard it when classification lands on UNKNOWN', async () => {
+    // `failureReason` is the classifier's conclusion, and for UNKNOWN that
+    // conclusion is "could not be identified" by definition. Without the
+    // adapter's own summary a failed run has nothing left to diagnose it from
+    // -- which is exactly what happened to a real verification run: the harness
+    // read a field that does not exist, printed `?`, and the reason was gone.
+    const models = new ModelRegistry([cheapModel()]);
+    const executor: ExecutorPort = {
+      execute: () =>
+        Promise.resolve({
+          result: {
+            status: 'failed' as const,
+            changedFiles: [],
+            errorSummary: 'the agent exited 1 with no parseable output',
+          },
+          adapterId: 'scripted',
+          events: [],
+          adapterAttempts: 1,
+        }),
+    };
+
+    const result = await new TaskRunner({
+      models,
+      router: new RoutingEngine(models),
+      executor,
+      clock: steppingClock(),
+    }).run({
+      requestId: 'diagnosable',
+      task: TASK,
+      workspaceRoot: '/workspace',
+      features: featuresFor(TASK),
+      policy: policy({ minimumSuccessProbability: 0.5 }),
+    });
+
+    const attempt = result.attempts[0];
+    expect(attempt?.failureType).toBe('UNKNOWN');
+    expect(attempt?.adapterErrorSummary).toBe('the agent exited 1 with no parseable output');
+  });
+});

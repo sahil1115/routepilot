@@ -115,6 +115,25 @@ export interface TaskSuccessScore {
 }
 
 /** One dimension's contribution to the score. */
+/**
+ * The run restricted to what one attempt is answerable for.
+ *
+ * The target learning and calibration read, as opposed to {@link TaskOutcome},
+ * which records what validation actually observed. They differ whenever a check
+ * was failing before the attempt began: that failure is a fact about the
+ * repository and says nothing about the model, so it is present in the first
+ * and absent from the second.
+ *
+ * Both halves travel together because the admission gates need both — the score
+ * for its value and evidence, the outcome for the substantive-check rule — and
+ * pairing a filtered score with an unfiltered outcome would reintroduce the
+ * defect through the gate that reads the second.
+ */
+export interface AttributableEvidence {
+  readonly outcome: TaskOutcome;
+  readonly score: TaskSuccessScore;
+}
+
 export interface OutcomeContribution {
   readonly dimension: string;
   readonly weight: number;

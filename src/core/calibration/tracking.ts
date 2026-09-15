@@ -20,7 +20,7 @@ import type { PredictionRecord, PredictionSource } from '../types/calibration.js
 import type { TaskScope } from '../types/features.js';
 import type { RoutingDecision } from '../types/routing.js';
 import type { TaskOutcome, TaskSuccessScore } from '../types/outcome.js';
-import { MINIMUM_EVIDENCE, hasSubstantiveEvidence } from '../learning/success-model.js';
+import { admissionReason } from '../learning/success-model.js';
 
 /** What the caller must supply alongside a decision to score it. */
 export interface TrackingContext {
@@ -62,12 +62,11 @@ export function predictionFromDecision(
   const selected = decision.selectedModelId;
   if (selected === null) return null;
 
-  if (!score.modelAttributable) return null;
+  // The same gate learning uses, called rather than restated. These two were
+  // written to refuse the same things and drifted once already, when a rule was
+  // added to one and not the other.
+  if (admissionReason(outcome, score) !== 'admitted') return null;
   if (score.score === null) return null;
-  if (score.evidence < MINIMUM_EVIDENCE) return null;
-  if (!hasSubstantiveEvidence(outcome)) return null;
-  if (outcome.escalationCount > 0) return null;
-  if (outcome.modelsUsed.length !== 1) return null;
 
   const evaluation = decision.evaluations.find((candidate) => candidate.modelId === selected);
   if (evaluation === undefined) return null;

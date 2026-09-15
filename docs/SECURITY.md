@@ -31,6 +31,26 @@ RoutePilot **does not enable a shell to work around it.** Adapters support a
 `commandArgs` prefix instead, and the setup error explains the shim. Convenience
 did not win.
 
+### Baseline validation runs your commands a second time
+
+To tell a failure the model caused from one it inherited, RoutePilot validates
+the workspace **before** the agent runs as well as after — the same commands,
+derived from the same manifest scripts. So with `routing.baseline` at its default
+`"observe"`, `npm test` runs twice per task rather than once.
+
+Those commands are the repository's own, and **RoutePilot does not establish that
+they are free of side effects.** A test suite that writes to a database, pushes a
+snapshot, calls a network service or mutates a fixture will do so on the baseline
+pass as well. That is not a new capability — the post-run pass has always run
+them, and a coding agent given write access to a workspace is already trusted far
+further than this. It is a doubling of something that already happened, and it is
+written down here rather than left for someone to discover.
+
+If that matters for your workspace, `"routing": { "baseline": "skip" }` runs
+nothing beforehand. The honest consequence is that no failure can then be
+attributed to the model, so none can be learned from or escalated on. See
+[CONFIGURATION.md](CONFIGURATION.md).
+
 ### The one exception: `routing.acceptance`
 
 Acceptance criteria are the exception, and they are deliberate rather than an
@@ -208,3 +228,6 @@ oversights awaiting a patch.
 6. **RoutePilot trusts its configuration file.** A malicious `routepilot.config.json`
    could point at a hostile endpoint. It is treated as trusted input, like any
    other config file in a repository you have chosen to open.
+7. **Baseline validation is not established to be side-effect free.** It runs the
+   workspace's own build and test commands an extra time per task, and whatever
+   those commands do, they do twice. See above.

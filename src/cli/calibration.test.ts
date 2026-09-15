@@ -76,8 +76,8 @@ class CombinedStore {
   loadLearnedStats(): readonly LearnedStats[] {
     return this.#learning.loadLearnedStats();
   }
-  saveLearnedStats(stats: readonly LearnedStats[]): void {
-    this.#learning.saveLearnedStats(stats);
+  saveLearnedStats(stats: readonly LearnedStats[]): boolean {
+    return this.#learning.saveLearnedStats(stats);
   }
   loadPredictions(limit: number, source?: PredictionSource): readonly PredictionRecord[] {
     return this.#predictions.loadPredictions(limit, source);

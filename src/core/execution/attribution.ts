@@ -76,6 +76,51 @@ export function compareValidation(
   };
 }
 
+/**
+ * Express a caller's stated belief about the prior state as a baseline report.
+ *
+ * Some callers know how the repository stood without having observed it, and
+ * say so through `repositoryBrokenBeforeRun`. That is a single boolean, while
+ * everything downstream now reasons per check — so rather than teaching each
+ * consumer to unpack the boolean itself, it is turned into the one vocabulary
+ * they all already read.
+ *
+ * Doing it here keeps the precedence rule in **one** place. Two consumers
+ * resolving "stated wins over observed" separately is how a classifier and a
+ * learning filter come to disagree about the same run, which is a defect this
+ * work exists to remove rather than reproduce.
+ *
+ * Acceptance is omitted: it is never compared, so asserting a prior verdict for
+ * it would be inventing one.
+ */
+export function statedBaseline(
+  brokenBeforeRun: boolean,
+  after: ValidationReport | undefined,
+): ValidationReport | undefined {
+  if (after === undefined) return undefined;
+
+  const checks = after.plan.checks.filter((check) => check !== 'acceptance');
+  if (checks.length === 0) return undefined;
+
+  return {
+    plan: { checks, rationale: 'stated by the caller rather than observed' },
+    results: checks.map((check) => ({
+      check,
+      passed: !brokenBeforeRun,
+      summary: `the caller stated this check was ${brokenBeforeRun ? 'failing' : 'passing'}`,
+      durationMs: 0,
+    })),
+    passed: !brokenBeforeRun,
+    // Stated, not observed. `evaluated` is what `baselineObserved` is derived
+    // from, and claiming observation for something nobody looked at would put a
+    // falsehood into the one table an audit is supposed to trust. The per-check
+    // verdicts above are still real and still compare, because `checkVerdict`
+    // reads the results rather than this flag.
+    evaluated: false,
+    skipped: [],
+  };
+}
+
 /** Checks either plan named, in a stable order, without duplicates. */
 function checksOf(
   baseline: ValidationReport | undefined,

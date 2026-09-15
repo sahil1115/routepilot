@@ -45,7 +45,11 @@ function flag(name, fallback) {
 }
 
 const adapterId = flag('--adapter', 'claude-code');
-const modelId = flag('--model', 'anthropic/haiku-4-5');
+// `haiku`, not `haiku-4-5`. The CLI resolves the alias to a dated model itself,
+// and rejects the dotted form outright -- "it may not exist or you may not have
+// access to it" -- which cost a whole verification run. `verify-adapter.mjs`
+// has always used the alias, which is why it passed while this failed.
+const modelId = flag('--model', 'anthropic/haiku');
 const permissionMode = flag('--permission-mode', undefined);
 
 const { routeTask } = await import('../dist/cli/route.js');
@@ -61,7 +65,7 @@ const { createFixtureRepo, FIXTURE_DEFECT } = await import('./lib/fixture-repo.m
  * choice nobody predicted. The budget is generous because this is verifying the
  * loop, not the budget -- which has its own tests.
  */
-function configFor(storagePath) {
+function configFor(storagePath, { acceptance } = {}) {
   return parseConfig({
     version: 1,
     providers: [
@@ -102,7 +106,10 @@ function configFor(storagePath) {
         },
       },
     ],
-    routing: { minimumSuccessProbability: 0.5 },
+    routing: {
+      minimumSuccessProbability: 0.5,
+      ...(acceptance === undefined ? {} : { acceptance }),
+    },
     budgets: { request: 5, currency: 'USD' },
     learning: { enabled: true, minimumTrainingSamples: 1 },
     telemetry: { enabled: true, storagePath },
@@ -117,11 +124,11 @@ const TASK =
   '`node test.mjs` passes. Run it to confirm before you finish.';
 
 /** Drive the production path exactly as `routepilot run` does. */
-async function loopRun(repo, { execute, storagePath }) {
-  const config = configFor(storagePath);
+async function loopRun(repo, { execute, storagePath, acceptance, task = TASK }) {
+  const config = configFor(storagePath, { acceptance });
 
   const route = await routeTask({
-    prompt: TASK,
+    prompt: task,
     root: repo.dir,
     level: 2,
     config,
@@ -141,7 +148,7 @@ async function loopRun(repo, { execute, storagePath }) {
     route,
     config,
     workspaceRoot: repo.dir,
-    task: TASK,
+    task,
     execute,
     adapterId,
     ...(store === undefined ? {} : { store }),
@@ -226,12 +233,16 @@ await check(
     const run = executed.result.run;
 
     // Why each attempt failed, not just that it did. Discarding this is what
-    // cost a whole verification run earlier in this project's history.
+    // cost a whole verification run earlier in this project's history -- and
+    // then cost another one, because this read `attempt.result`, which belongs
+    // to `ExecutorOutcome` and not to `RunAttempt`. It was always `undefined`,
+    // so every failure printed `?` and the adapter's own account was lost.
     const attempts = (run?.attempts ?? []).map(
       (attempt, index) =>
-        `#${String(index + 1)} ${attempt.modelId}: ${attempt.result?.status ?? '?'}` +
-        `/${attempt.failureType ?? attempt.result?.failureType ?? 'none'}` +
-        `${attempt.result?.errorSummary ? ` -- ${attempt.result.errorSummary}` : ''}`,
+        `#${String(index + 1)} ${attempt.modelId}: ` +
+        `${attempt.succeeded ? 'ok' : 'failed'}/${attempt.failureType ?? 'none'}` +
+        `${attempt.adapterErrorSummary ? ` -- adapter: ${attempt.adapterErrorSummary}` : ''}` +
+        `${attempt.failureReason ? ` -- classified: ${attempt.failureReason}` : ''}`,
     );
 
     return {
@@ -353,6 +364,118 @@ await check(
         `outcome=${run?.outcome ?? 'none'}; ` +
         `taskCriteriaMet=${String(run?.signals?.taskCriteriaMet)}; ` +
         `the agent ${testsPass ? 'did' : 'did not'} actually fix it`,
+    };
+  },
+);
+
+// --- Attribution scenarios (phase 29) --------------------------------------
+//
+// Each drives the same production path. What they change is the *state the
+// repository is in beforehand*, which is the whole subject: the identical
+// post-run verdict means different things depending on what preceded it.
+
+await check(
+  'does not blame the model for a failure that pre-dates the run',
+  ['attribution', 'the spending and learning defect'],
+  async () => {
+    // The suite is red for a reason the task has nothing to do with, and stays
+    // red however well the agent does. Nothing here is the model's fault.
+    const repo = await fixture({ withUnrelatedFailure: true });
+    const { result } = await loopRun(repo, {
+      execute: true,
+      storagePath: join(storageRoot, 'inherited'),
+    });
+
+    const run = result.run;
+    if (run === null) return { passed: false, detail: `no run: ${String(result.refusal)}` };
+
+    const tests = run.taskAttribution?.comparisons.find((entry) => entry.check === 'tests');
+    const escalated = run.escalations.some((step) => step.action.startsWith('escalate-'));
+    const blamed = run.attempts.some((attempt) => attempt.failureType === 'MODEL_WEAKNESS');
+
+    const passed =
+      tests?.attribution === 'preexisting-failure' &&
+      !blamed &&
+      !escalated &&
+      run.learning?.attempted === false;
+
+    return {
+      passed,
+      detail:
+        `tests ${String(tests?.baseline)} -> ${String(tests?.after)} = ${String(tests?.attribution)}; ` +
+        `blamed=${String(blamed)}; escalated=${String(escalated)}; ` +
+        `learning=${String(run.learning?.eligibility)} attempted=${String(run.learning?.attempted)}`,
+    };
+  },
+);
+
+await check(
+  'attributes a newly broken check to the attempt (PLANTED, not natural)',
+  ['attribution', 'comparison plumbing'],
+  async () => {
+    // A pinned check that passes now and fails after any edit to the file the
+    // task asks the agent to change. This proves the before/after comparison is
+    // wired through the production path. It is **not** evidence that a model
+    // naturally introduces regressions -- the regression is planted, and the
+    // natural case is reported separately below.
+    const repo = await fixture({
+      withPinnedGuard: true,
+      scripts: { typecheck: 'node guard.mjs' },
+    });
+    const { result } = await loopRun(repo, {
+      execute: true,
+      storagePath: join(storageRoot, 'planted'),
+    });
+
+    const run = result.run;
+    if (run === null) return { passed: false, detail: `no run: ${String(result.refusal)}` };
+
+    const syntax = run.taskAttribution?.comparisons.find((entry) => entry.check === 'syntax');
+    const edited = run.attempts.some((attempt) => attempt.changedFiles.length > 0);
+
+    return {
+      passed: edited && syntax?.attribution === 'new-failure',
+      detail: edited
+        ? `syntax ${String(syntax?.baseline)} -> ${String(syntax?.after)} = ${String(syntax?.attribution)}`
+        : 'the agent changed nothing, so no regression could be introduced',
+    };
+  },
+);
+
+await check(
+  'recognises a bug fix through an acceptance criterion that failed beforehand',
+  ['acceptance', 'task completion'],
+  async () => {
+    // The shape acceptance exists for. The criterion proves the bug is present,
+    // so it *must* fail at the baseline -- and comparing it against one would
+    // read the evidence of success as a regression. It is excluded by design.
+    const repo = await fixture({ withAcceptanceCheck: true });
+    const before = await repo.scriptPasses('acceptance.mjs');
+
+    const { result } = await loopRun(repo, {
+      execute: true,
+      storagePath: join(storageRoot, 'acceptance'),
+      acceptance: ['node acceptance.mjs'],
+    });
+    const after = await repo.scriptPasses('acceptance.mjs');
+
+    const run = result.run;
+    if (run === null) return { passed: false, detail: `no run: ${String(result.refusal)}` };
+
+    const acceptance = run.taskAttribution?.comparisons.find(
+      (entry) => entry.check === 'acceptance',
+    );
+
+    return {
+      passed:
+        !before &&
+        after &&
+        run.signals?.taskCriteriaMet === true &&
+        acceptance?.attribution === 'not-comparable',
+      detail:
+        `criterion ${before ? 'passed' : 'failed'} before, ${after ? 'passed' : 'failed'} after; ` +
+        `taskCriteriaMet=${String(run.signals?.taskCriteriaMet)}; ` +
+        `comparison=${String(acceptance?.attribution)}`,
     };
   },
 );

@@ -549,6 +549,15 @@ function outcomeSection(
     // remotely the same claim.
     ['verified by', describeEvidence(run)],
   ];
+  // What this run is answerable for. Omitted when there is nothing to say --
+  // a clean run on a clean repository needs no explanation.
+  const attribution = describeAttribution(run);
+  if (attribution !== null) entries.push(['attribution', attribution]);
+  // Whether the router learned anything, and why not when it did not. This used
+  // to be a clause tacked onto the evidence line, which could only ever say
+  // "no build or test ran" -- one of eight reasons a run teaches nothing.
+  const learning = describeLearning(run);
+  if (learning !== null) entries.push(['learning', learning]);
   // An overspend is printed, never implied. This line is the difference between
   // exceeding a budget and exceeding it silently.
   if (overspend !== null) {
@@ -585,21 +594,100 @@ function describeEvidence(run: RunResult): string {
     ['lint', signals.lintPassed],
     ['build', signals.buildPassed],
     ['tests', signals.testsPassed],
+    // Acceptance was missing here, so a run verified by nothing *but* its
+    // acceptance criteria printed `succeeded` on one line and "nothing produced
+    // a verdict" on the next. The two cannot both be true.
+    ['acceptance', signals.taskCriteriaMet],
   ];
 
   const ran = verdicts
     .filter((entry): entry is [string, boolean] => entry[1] !== null)
     .map(([check, passed]) => `${check} ${passed ? 'passed' : 'failed'}`);
 
-  if (ran.length === 0) return 'nothing — no check produced a verdict';
+  // Why it trained nothing now belongs to the `learning` line, which can name
+  // the rule that actually refused rather than guessing at one of them.
+  return ran.length === 0 ? 'nothing — no check produced a verdict' : ran.join(', ');
+}
 
-  // Mirrors `SUBSTANTIVE_CHECKS`: syntax and lint say the code parses and is
-  // tidy, which is equally true of code that does the wrong thing.
-  const substantive = signals.buildPassed !== null || signals.testsPassed !== null;
+/**
+ * What this run did to the repository, as separate facts.
+ *
+ * They co-occur. A run can introduce a regression *and* leave its acceptance
+ * criterion unmet *and* inherit a failure it had nothing to do with, and a
+ * single verdict would report one of the three and hide the others. So each is
+ * a clause, and all of them are printed.
+ */
+function describeAttribution(run: RunResult): string | null {
+  const report = run.taskAttribution;
+  if (report === null) return null;
 
-  return substantive
-    ? ran.join(', ')
-    : `${ran.join(', ')} — no build or test ran, so this run does not train the router`;
+  const named = (attribution: string): string[] =>
+    report.comparisons
+      .filter((comparison) => comparison.attribution === attribution)
+      .map((comparison) => comparison.check);
+
+  const clauses: string[] = [];
+
+  const broke = named('new-failure');
+  if (broke.length > 0) clauses.push(`this run broke ${broke.join(', ')}`);
+
+  const inherited = named('preexisting-failure');
+  if (inherited.length > 0) {
+    clauses.push(
+      `${inherited.join(', ')} ${inherited.length === 1 ? 'was' : 'were'} already failing beforehand`,
+    );
+  }
+
+  const fixed = named('failure-resolved');
+  if (fixed.length > 0) clauses.push(`this run fixed ${fixed.join(', ')}`);
+
+  if (report.acceptanceFailed) clauses.push('the acceptance criteria were not met');
+
+  // Said last, and scoped to what it actually covers. The earlier wording --
+  // "nothing here is attributable" -- was false: a check that *passes* needs no
+  // prior state to count, and so does an acceptance criterion, both of which
+  // still train the router. Only failures with no baseline are unattributable.
+  if (report.unknownAttribution) {
+    clauses.push(
+      run.baselineMode === 'skip'
+        ? 'no baseline was observed, so the failures above are not attributable'
+        : 'some failures had no baseline, so they are not attributable',
+    );
+  }
+
+  return clauses.length === 0 ? null : clauses.join('; ');
+}
+
+/** Plain-English forms of the rules that admit or refuse an observation. */
+const ADMISSION_WORDING: Record<string, string> = {
+  'not-model-attributable': 'the failure was not the model’s',
+  'no-score': 'nothing this run established was attributable to the model',
+  'insufficient-evidence': 'too little of the outcome was checked',
+  'no-substantive-evidence': 'no build or test produced a verdict',
+  escalated: 'more than one model worked on it, so credit cannot be assigned',
+  'multiple-models': 'more than one model worked on it, so credit cannot be assigned',
+  unverified: 'nothing verified the run',
+};
+
+/**
+ * Whether the router learned anything, and why not when it did not.
+ *
+ * Three facts rather than one, because they fail separately: the evidence may
+ * not qualify, learning may be switched off, or the write may not have stuck.
+ * Reporting only the first would call a disabled learner a refused outcome.
+ */
+function describeLearning(run: RunResult): string | null {
+  const learning = run.learning;
+  if (learning === null) return null;
+
+  if (learning.eligibility !== 'admitted') {
+    return `nothing — ${ADMISSION_WORDING[learning.eligibility] ?? learning.eligibility}`;
+  }
+  if (!learning.attempted) return 'nothing — learning is switched off for this run';
+
+  return learning.persisted === true
+    ? 'recorded, and stored'
+    : 'recorded, but the store did not confirm it was saved';
 }
 
 function attemptsSection(run: RunResult, currency: string): string {

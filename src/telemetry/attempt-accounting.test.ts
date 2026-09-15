@@ -28,6 +28,8 @@ import { FakeAgentAdapter } from '../adapters/fake/adapter.js';
 import { OutcomeRecorder, emptyOutcome } from '../core/outcome/outcome-recorder.js';
 import { ModelRegistry } from '../core/registry/model-registry.js';
 import { RoutingEngine } from '../core/routing/routing-engine.js';
+import { TaskRunner } from '../core/run/task-runner.js';
+import { steppingClock } from '../test-support/e2e-fixtures.js';
 import type {
   ExecutionAttemptRecord,
   OutcomeRecord,
@@ -85,12 +87,14 @@ function runAttempt(overrides: Partial<RunAttempt> = {}): RunAttempt {
     succeeded: true,
     failureType: null,
     failureReason: null,
+    adapterErrorSummary: null,
     estimatedCost: 0.01,
     cost: 0.02,
     usage: { inputTokens: 100, outputTokens: 10 },
     usageComplete: true,
     attemptAttribution: noAttribution(),
     taskAttribution: noAttribution(),
+    acceptanceResults: [],
     durationMs: 10,
     changedFiles: [],
     failedChecks: [],
@@ -131,6 +135,9 @@ function record(run: Partial<RunResult> & { attempts: readonly RunAttempt[] }) {
       question: null,
       reason: 'recorded',
       taskAttribution: noAttribution(),
+      attributable: { outcome: signals, score: new OutcomeRecorder().score(signals) },
+      learning: null,
+      baselineMode: 'observe',
       ...run,
     },
   });
@@ -293,10 +300,79 @@ describe('the outcome record carries the runner’s own figures', () => {
         question: null,
         reason: 'the environment failed',
         taskAttribution: noAttribution(),
+        attributable: { outcome: signals, score },
+        learning: null,
+        baselineMode: 'observe',
       },
     });
 
     expect(score.modelAttributable).toBe(false);
     expect(captured.outcomes[0]?.modelAttributable).toBe(false);
+  });
+});
+
+describe('an execution that reported nothing still cost something', () => {
+  /** An adapter that fails once without usage, then succeeds reporting it. */
+  async function retried() {
+    const registry = new AgentRegistry();
+    registry.register(
+      new FakeAgentAdapter({
+        script: {
+          failuresBeforeSuccess: 1,
+          result: {
+            status: 'completed',
+            changedFiles: ['src/a.ts'],
+            usage: { inputTokens: 1_000, outputTokens: 100 },
+          },
+        },
+      }),
+    );
+
+    return new RegistryExecutor(registry).execute(
+      {
+        requestId: 'partial-cost',
+        prompt: TASK,
+        workspaceRoot: '/workspace',
+        taskType: 'refactoring',
+        requiredCapabilities: {},
+        estimatedContextTokens: 1_000,
+      },
+      cheapModel(),
+    );
+  }
+
+  it('reserves an estimate for it, so the budget is not enforced on an undercount', async () => {
+    // Two executions, one of which said nothing. Pricing only what was reported
+    // billed the attempt as though the first had never run -- and the request
+    // budget is enforced against that total, so the cap bounded an undercount.
+    const outcome = await retried();
+
+    expect(outcome.usage?.executions).toBe(2);
+    expect(outcome.usage?.reported).toBe(1);
+
+    // The unreported execution is estimated, never assumed free. Its tokens are
+    // unknown, which is exactly why the total is labelled `partial-usage` and
+    // kept out of cost reconciliation.
+    const models = new ModelRegistry(MODELS);
+    const runner = new TaskRunner({
+      models,
+      router: new RoutingEngine(models),
+      executor: { execute: () => Promise.resolve(outcome) },
+      clock: steppingClock(),
+    });
+
+    const run = await runner.run({
+      requestId: 'partial-cost',
+      task: TASK,
+      workspaceRoot: '/workspace',
+      features: featuresFor(TASK),
+      policy: policy({ minimumSuccessProbability: 0.5 }),
+    });
+
+    const attempt = run.attempts[0];
+    expect(attempt?.usageComplete).toBe(false);
+    // Strictly more than the measured half alone.
+    expect(attempt?.cost).toBeGreaterThan(0);
+    expect(attempt?.cost).toBeGreaterThan(attempt?.estimatedCost ?? 0);
   });
 });

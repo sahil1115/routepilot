@@ -296,10 +296,31 @@ export const LOOP_VERIFICATION: LoopVerification = {
     'From a terminal: npm run verify:run-loop -- --model anthropic/haiku ' +
     '--permission-mode acceptEdits',
   evidence: {
-    date: '2026-09-09',
+    date: '2026-09-15',
     toolVersion: 'Claude Code 2.1.72',
     note:
-      'All seven checks passed on Windows, Node 22.18.0, driving claude-haiku-4-5 ' +
+      'ALL TEN checks passed on 2026-09-15, on Windows 10.0.26200 with Node 22.18.0, ' +
+      'driving `anthropic/haiku` through routeTask() and runTask() with ' +
+      '--permission-mode acceptEdits. The three added for baseline attribution are the ' +
+      'new result, and each observed the workspace rather than the transcript. ' +
+      'INHERITED FAILURE: a fixture shipping a test that fails for a reason the task ' +
+      'does not touch reported `tests false -> false = preexisting-failure`, with ' +
+      'blamed=false, escalated=false and learning refused as `no-score` -- the failure ' +
+      'was not blamed on the model, bought no escalation, and trained nothing. ' +
+      'NEW REGRESSION: a check pinned to the file contents reported `syntax true -> ' +
+      'false = new-failure`, so the before/after comparison is wired through the ' +
+      'production path. That regression was PLANTED; see the limitation below. ' +
+      'ACCEPTANCE: a task-specific criterion `failed before, passed after` with ' +
+      'taskCriteriaMet=true and comparison=not-comparable -- recognised as the task ' +
+      'being done, and never compared against a baseline it was meant to fail. ' +
+      'Two defects were found by this run and fixed before it passed: the harness ' +
+      'asked for `haiku-4-5`, which the CLI rejects outright, and RoutePilot ' +
+      'classified that refusal as UNKNOWN and retried it -- the adapter had said ' +
+      'exactly what was wrong and the message was discarded. A third was found by the ' +
+      'run before it: the harness read `attempt.result`, which belongs to ' +
+      'ExecutorOutcome and never existed on RunAttempt, so every failure printed `?` ' +
+      'and no run could be diagnosed. ' +
+      'The seven earlier checks passed on Windows, Node 22.18.0, driving claude-haiku-4-5 ' +
       'through routeTask() and runTask() with --permission-mode acceptEdits. A real ' +
       'agent fixed the fixture, RoutePilot ran the workspace’s own npm test, and the ' +
       'run reported `succeeded` with testsPassed=true, taskCriteriaMet=null and ' +
@@ -321,16 +342,29 @@ export const LOOP_VERIFICATION: LoopVerification = {
       'a shell. Every check reported "not run", so every `run --execute` reported ' +
       '`unverified` regardless of what the agent did. Fixed by ' +
       '`src/infra/npm-command.ts`; the first end-to-end run is what surfaced it.',
-    'ESCALATION HAS STILL NEVER HAPPENED FOR REAL, and is now the largest gap. ' +
-      '`weakness.broke-validation` requires repositoryBrokenBeforeRun !== true and ' +
-      'the fixture ships a failing test, so this fixture cannot trigger a vertical ' +
-      'escalation. Closing it needs a fixture that starts passing plus a model that ' +
-      'reliably fails it, which is not deterministic.',
+    'ESCALATION HAS STILL NEVER HAPPENED FOR REAL, and remains the largest gap. ' +
+      'Every scenario above either succeeds on the first attempt or reaches a verdict ' +
+      'that deliberately declines to escalate, which is the behaviour under test. ' +
+      'Closing this needs a model that reliably fails a task a stronger one then ' +
+      'completes, which is not deterministic and has not been manufactured.',
     'NOT CONFIRMED: budget enforcement across real attempts, retry and provider ' +
       'fallback against a real agent, and the loop on any platform other than ' +
       'Windows.',
     'Verified through Claude Code only. The same script accepts --adapter ' +
       'cursor-cli, which has not been run.',
+    'NOT PROVEN, and may stay that way: that a real model *naturally* introduces a ' +
+      'regression. The regression scenario PLANTS one -- a check pinned to the file ' +
+      'contents, so any edit trips it -- which verifies the comparison plumbing and ' +
+      'nothing whatever about model behaviour. A competent agent asked to fix a bug ' +
+      'does not reliably break something else on demand, so this is labelled rather ' +
+      'than manufactured.',
+    'The attribution scenarios compare per check *command*, not per test case. The ' +
+      'inherited-failure fixture appends a failing assertion to the same `npm test` ' +
+      'the task needs, so what RoutePilot observes is one command red before and red ' +
+      'after. It cannot see which assertion inside it failed, and does not claim to.',
+    'This verification must be run from a plain terminal. Inside a Claude Code ' +
+      'session the nested-session guard refuses every execute path -- correctly -- and ' +
+      'all ten checks report `nested-session` without proving anything.',
     'OBSERVED 2026-09-09: the script completes its checks and writes its report in ' +
       'about 40 seconds, then keeps the Node process alive for many minutes before ' +
       'exiting -- something holds a handle open after the last check. Harmless to ' +

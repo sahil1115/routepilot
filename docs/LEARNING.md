@@ -225,14 +225,54 @@ Local SQLite, never uploaded. The `learned_success` table holds a model id, a
 task type, a scope and three numbers — there is nowhere in it for a prompt, a
 path or source text to appear. See [PRIVACY.md](PRIVACY.md).
 
+### Statistics gathered before attribution existed
+
+RoutePilot used to assume a repository was healthy before the agent touched it,
+so a suite that was already red was blamed on the model, and trained P(success)
+downwards against a model that had done nothing wrong. Any `learned_success` row
+written before that was fixed carries some amount of that error.
+
+**Those rows are kept, and they are not repaired.** Both halves are deliberate:
+
+- _Kept_, because discarding someone's accumulated history without being asked
+  would be a worse failure than the one it corrects, and because the error is a
+  bias of unknown size rather than a known quantity that could be subtracted.
+- _Not repaired_, because repairing them is impossible. The comparison that
+  would identify which observations were wrong was never made; it is exactly the
+  evidence that did not exist. Recomputing from stored outcomes would produce a
+  confident-looking number invented after the fact.
+
+Instead, every new assessment is stamped with `assessment_version` in the
+`run_assessment` table, so a later reader can tell which generation of the rules
+produced a row rather than pooling them and calling the result history. There is
+no migration that pretends the old rows were gathered under the new rules.
+
+The practical consequence: on an installation with existing learned statistics,
+`minimumTrainingSamples` will be reached partly on observations gathered under
+the old rules. Deleting `learned_success` resets that at the cost of every
+observation in it, and is a decision for the user rather than for a migration.
+
+### Auditing what a run concluded
+
+Migration 8 adds two tables that record _why_ a run did or did not teach
+anything: `attempt_attribution` holds the per-check comparison behind the
+verdict, at both task and attempt scope, and `run_assessment` holds whether the
+evidence qualified, whether an update was attempted, and whether the store
+acknowledged it. `loadRunAudit(requestId)` reads them back.
+
+They answer a question the aggregates cannot: a bucket says a model succeeded
+seven times in ten, and says nothing about whether those ten were fairly judged.
+
 ---
 
 ## Limitations
 
-1. **Nothing writes observations in production.** The task runner records them
-   when a learning model is supplied, but no CLI command drives it — so in a
-   real installation the training minimum is never reached and learning never
-   activates. The simulation is currently the only place it runs.
+1. **Learning has never reached its training minimum in a real installation.**
+   `routepilot run --execute` does write observations when `learning.enabled` is
+   set, so the path is live — but `minimumTrainingSamples` defaults to 200 per
+   model, and no installation is known to have gathered that many. Learning is
+   therefore inert in practice, and has never been observed to influence a real
+   routing decision.
 2. **No time decay.** A model whose real performance changes is learned slowly,
    and old observations never expire. Weighting recent outcomes would need a
    clock in the estimate path and would break determinism.

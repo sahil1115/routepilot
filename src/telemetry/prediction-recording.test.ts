@@ -112,8 +112,12 @@ function finishedRun(overrides: Partial<TaskOutcome> = {}): RunResult {
     signals,
     question: null,
     // Not the subject here: these tests ask what `recordRun` does with an
-    // outcome, and nothing was compared.
+    // outcome, and nothing was compared -- so the attributable view is the
+    // observed one.
     taskAttribution: null,
+    attributable: { outcome: signals, score: new OutcomeRecorder().score(signals) },
+    learning: null,
+    baselineMode: 'observe',
     reason: 'recorded for calibration',
   };
 }

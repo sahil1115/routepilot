@@ -77,6 +77,11 @@ export class RegistryExecutor implements ExecutorPort {
       // validation still runs against the real workspace, so damage is
       // detected either way; only the attribution of *which* files is narrower.
       usage: aggregateUsage(outcome.attempts),
+      // Any execution, not only the last. An abandoned execution's edits are
+      // still in the workspace, and validation must be planned as though the
+      // workspace was touched -- otherwise a retry that changed nothing hides
+      // them from every check.
+      touchedWorkspace: outcome.attempts.some((attempt) => attempt.result.changedFiles.length > 0),
     };
   }
 }

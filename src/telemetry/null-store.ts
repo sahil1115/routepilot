@@ -11,6 +11,8 @@ import type { PredictionRecord, PredictionStore } from '../core/types/calibratio
 import type { LearnedStats, LearningStore } from '../core/types/learning.js';
 import type { ShadowRecord, ShadowStore } from '../core/types/shadow.js';
 import type {
+  AcceptanceResultRecord,
+  AttributionRecord,
   CandidateRecord,
   EscalationRecord,
   EventRecord,
@@ -18,6 +20,9 @@ import type {
   OutcomeRecord,
   RequestRecord,
   RoutingRecord,
+  RunAssessmentRecord,
+  RunAudit,
+  RunAuditStore,
   TelemetryStatistics,
   TelemetryStore,
   UserSignalRecord,
@@ -26,7 +31,7 @@ import type {
 
 /** Accepts every record and stores none. */
 export class NullTelemetryStore
-  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore
+  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore, RunAuditStore
 {
   readonly enabled = false;
 
@@ -68,7 +73,21 @@ export class NullTelemetryStore
     return [];
   }
 
-  saveLearnedStats(_stats: readonly LearnedStats[]): void {}
+  saveLearnedStats(_stats: readonly LearnedStats[]): boolean {
+    return false;
+  }
+
+  recordRunAssessment(_record: RunAssessmentRecord): void {}
+
+  recordAttribution(_records: readonly AttributionRecord[]): void {}
+
+  recordAcceptanceResults(_records: readonly AcceptanceResultRecord[]): void {}
+
+  loadRunAudit(_requestId: string): RunAudit {
+    // Nothing was stored, so nothing is missing either. An empty audit from a
+    // store that records nothing is the truthful answer, not a gap.
+    return { assessment: null, attribution: [], acceptance: [], complete: true };
+  }
 
   recordPredictions(_records: readonly PredictionRecord[]): void {}
 

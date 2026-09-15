@@ -19,6 +19,7 @@ import { stageTimings } from '../core/perf/timings.js';
 import { cheapModel, featuresFor, mediumModel, policy } from '../test-support/routing-fixtures.js';
 import { NOT_ASSESSED } from '../core/calibration/gate.js';
 import type { RouteResult } from './route.js';
+import type { RunResult } from '../core/types/run.js';
 import { nestedAdapterIds, renderRun, runTask } from './run.js';
 import { EXIT_CODE_DESCRIPTIONS, EXIT_ERROR, EXIT_OK, EXIT_UNVERIFIED } from './exit-codes.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -677,7 +678,10 @@ describe('exit codes distinguish unverified from broken', () => {
 
 describe('the output says what earned the status', () => {
   /** A real run, with its recorded signals replaced to pose one question. */
-  async function renderedWith(signals: Record<string, boolean | null>) {
+  async function renderedWith(
+    signals: Record<string, boolean | null>,
+    overrides: Partial<RunResult> = {},
+  ) {
     const result = await runTask({
       ...BASE,
       route: routeResult(),
@@ -689,7 +693,11 @@ describe('the output says what earned the status', () => {
 
     return renderRun({
       ...result,
-      run: { ...run, signals: { ...run.signals, ...signals } as typeof run.signals },
+      run: {
+        ...run,
+        signals: { ...run.signals, ...signals } as typeof run.signals,
+        ...overrides,
+      },
     });
   }
 
@@ -717,18 +725,114 @@ describe('the output says what earned the status', () => {
     expect(rendered).toContain('tests failed');
   });
 
-  it('warns when only hygiene checks ran', async () => {
-    // The case the whole phase exists for. Without this line a run a lone
-    // typecheck vouched for prints identically to one a full suite did.
-    const rendered = await renderedWith({ syntaxValid: true });
+  it('says why a run taught the router nothing', async () => {
+    // The case that phase exists for: a run a lone typecheck vouched for must
+    // not print identically to one a full suite did. It used to be a clause on
+    // the evidence line that could only ever say "no build or test ran" -- one
+    // of eight reasons. Now the rule that actually refused is named.
+    const rendered = await renderedWith(
+      { syntaxValid: true },
+      {
+        learning: { eligibility: 'no-substantive-evidence', attempted: false, persisted: null },
+      },
+    );
 
     expect(rendered).toContain('syntax passed');
-    expect(rendered).toMatch(/does not train the router/i);
+    expect(rendered).toMatch(/learning:\s+nothing — no build or test produced a verdict/);
   });
 
-  it('does not warn when a substantive check ran', async () => {
-    const rendered = await renderedWith({ syntaxValid: true, buildPassed: true });
+  it('distinguishes a refused outcome from a disabled learner', async () => {
+    // Perfectly good evidence teaches nothing when learning is switched off,
+    // and reporting that as a refusal would blame the run for a setting.
+    const rendered = await renderedWith(
+      { testsPassed: true },
+      { learning: { eligibility: 'admitted', attempted: false, persisted: null } },
+    );
 
-    expect(rendered).not.toMatch(/does not train the router/i);
+    expect(rendered).toMatch(/learning:\s+nothing — learning is switched off/);
+  });
+
+  it('confirms when an observation was stored', async () => {
+    const rendered = await renderedWith(
+      { testsPassed: true },
+      { learning: { eligibility: 'admitted', attempted: true, persisted: true } },
+    );
+
+    expect(rendered).toMatch(/learning:\s+recorded, and stored/);
+  });
+
+  it('does not claim storage the store never confirmed', async () => {
+    const rendered = await renderedWith(
+      { testsPassed: true },
+      { learning: { eligibility: 'admitted', attempted: true, persisted: false } },
+    );
+
+    expect(rendered).toMatch(/did not confirm/);
+  });
+
+  it('prints every attribution fact, because one must not hide another', async () => {
+    // A run can break something, inherit a failure it had nothing to do with,
+    // and still miss its acceptance criterion -- all at once. A single verdict
+    // would report one of the three and silently drop the rest.
+    const rendered = await renderedWith(
+      {},
+      {
+        baselineMode: 'observe',
+        taskAttribution: {
+          baselineObserved: true,
+          comparisons: [
+            { check: 'build', baseline: true, after: false, attribution: 'new-failure' },
+            { check: 'tests', baseline: false, after: false, attribution: 'preexisting-failure' },
+            { check: 'lint', baseline: false, after: true, attribution: 'failure-resolved' },
+          ],
+          newRegression: true,
+          preexistingOnly: false,
+          unknownAttribution: false,
+          acceptanceFailed: true,
+        },
+      },
+    );
+
+    expect(rendered).toContain('this run broke build');
+    expect(rendered).toContain('tests was already failing beforehand');
+    expect(rendered).toContain('this run fixed lint');
+    expect(rendered).toContain('acceptance criteria were not met');
+  });
+
+  it('says plainly when nothing was baselined', async () => {
+    const rendered = await renderedWith(
+      {},
+      {
+        baselineMode: 'skip',
+        taskAttribution: {
+          baselineObserved: false,
+          comparisons: [
+            { check: 'tests', baseline: null, after: false, attribution: 'unknown-baseline' },
+          ],
+          newRegression: false,
+          preexistingOnly: false,
+          unknownAttribution: true,
+          acceptanceFailed: false,
+        },
+      },
+    );
+
+    expect(rendered).toMatch(/no baseline was observed/);
+  });
+
+  it('names acceptance among the checks that earned the status', async () => {
+    // Without this, a run verified by nothing *but* its acceptance criteria
+    // printed `succeeded` and "nothing produced a verdict" together. Both
+    // cannot be true.
+    const rendered = await renderedWith({
+      syntaxValid: null,
+      lintPassed: null,
+      buildPassed: null,
+      testsPassed: null,
+      taskCriteriaMet: true,
+    });
+
+    expect(rendered).toContain('acceptance passed');
+    expect(rendered).not.toMatch(/no check produced a verdict/);
   });
 });

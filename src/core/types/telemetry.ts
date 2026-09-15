@@ -230,6 +230,120 @@ export interface TelemetryStatistics {
  * throw into the routing path: a broken telemetry store is an inconvenience,
  * not a reason to fail a user's task (spec section 2, rules 16 and 17).
  */
+/**
+ * Which baseline a comparison was made against.
+ *
+ * Both are recorded because they answer different questions and can disagree.
+ * An attempt that re-breaks a check an earlier attempt repaired is a regression
+ * at `attempt` scope and unchanged history at `task` scope, and an audit that
+ * kept only one of those would be unable to explain the verdict.
+ */
+export const COMPARISON_SCOPES = ['task', 'attempt'] as const;
+
+/** Which baseline a comparison was made against. */
+export type ComparisonScope = (typeof COMPARISON_SCOPES)[number];
+
+/** One configured acceptance criterion's verdict, by position. */
+export interface AcceptanceResultRecord {
+  readonly requestId: string;
+  readonly attemptIndex: number;
+  /** Position in `routing.acceptance`, which is its identity. */
+  readonly ordinal: number;
+  /** Null means it produced no verdict, never that it failed. */
+  readonly passed: boolean | null;
+}
+
+/** One check, before and after, as stored. */
+export interface AttributionRecord {
+  readonly requestId: string;
+  readonly attemptIndex: number;
+  readonly scope: ComparisonScope;
+  readonly check: string;
+  /** Verdict before. Null means nothing established it — never "it failed". */
+  readonly baseline: boolean | null;
+  /** Verdict after. Null means it produced none. */
+  readonly after: boolean | null;
+  readonly attribution: string;
+}
+
+/**
+ * What RoutePilot concluded about one run, and why.
+ *
+ * The row an audit starts from. Its absence and its contents are different
+ * facts: no row means the run was never recorded, while a row saying
+ * `baselineMode: 'skip'` means observation was switched off, and one saying
+ * `baselineObserved: false` means it ran and established nothing. Those three
+ * have the same downstream effect — attribution is unknown — and completely
+ * different causes.
+ */
+export interface RunAssessmentRecord {
+  readonly requestId: string;
+  /** Whether the pre-run state was observed, or deliberately not. */
+  readonly baselineMode: string;
+  /** Whether any pre-run check produced a verdict. */
+  readonly baselineObserved: boolean;
+  /** Whether the evidence qualified to train the router, and which rule refused. */
+  readonly learningEligibility: string;
+  /** Whether a learner existed and an update was offered to it. */
+  readonly learningAttempted: boolean;
+  /** Whether the store acknowledged the write. Null when nothing was attempted. */
+  readonly learningPersisted: boolean | null;
+  /**
+   * How many attribution rows belong to this run.
+   *
+   * Recorded so a reader can distinguish a run with nothing to compare from one
+   * whose comparisons failed to write. `recordRun` makes those two calls
+   * independently, and an empty result looks identical either way.
+   */
+  readonly attributionRows: number;
+  /**
+   * Which generation of the attribution rules produced this row.
+   *
+   * Statistics gathered before attribution existed were trained under rules
+   * that blamed models for failures they inherited, and cannot be repaired
+   * retrospectively. Stamping the generation is what lets a later reader tell
+   * the two apart instead of pooling them and calling the result history.
+   */
+  readonly assessmentVersion: number;
+  readonly recordedAt: number;
+}
+
+/** Everything stored about one run's attribution and admission. */
+export interface RunAudit {
+  readonly assessment: RunAssessmentRecord | null;
+  readonly attribution: readonly AttributionRecord[];
+  readonly acceptance: readonly AcceptanceResultRecord[];
+  /**
+   * Whether everything this run should have written is present.
+   *
+   * False when the assessment is missing, or when fewer attribution rows came
+   * back than it says there should be. An audit that cannot say this would
+   * report a half-written run as a complete one with nothing to attribute.
+   */
+  readonly complete: boolean;
+}
+
+/**
+ * Storage for the attribution audit trail.
+ *
+ * Separate from {@link TelemetryStore} and consulted optionally, following
+ * `PredictionStore`: a caller may hold a plain telemetry store, and recording
+ * an audit it cannot hold should be a no-op rather than a crash.
+ */
+export interface RunAuditStore {
+  recordRunAssessment(record: RunAssessmentRecord): void;
+  recordAttribution(records: readonly AttributionRecord[]): void;
+  recordAcceptanceResults(records: readonly AcceptanceResultRecord[]): void;
+  /**
+   * Read back everything stored for one run.
+   *
+   * A partially recorded run is a real state -- `recordRun` makes several
+   * independent calls and any of them can fail -- so the pieces are nullable
+   * and a reader can see which are missing rather than assuming a whole.
+   */
+  loadRunAudit(requestId: string): RunAudit;
+}
+
 export interface TelemetryStore {
   /** Whether this store actually persists anything. */
   readonly enabled: boolean;

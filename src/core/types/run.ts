@@ -12,13 +12,14 @@
  */
 
 import type { AgentEvent, AgentExecutionRequest, AgentResult, TokenUsage } from './agent.js';
-import type { AttributionReport } from './execution.js';
+import type { AttributionReport, BaselineMode } from './execution.js';
 import type { FailureType } from './failure.js';
 import type { RoutingFeatures } from './features.js';
 import type { ModelSpec } from './model.js';
 import type { ContextHandoff, EscalationAction, EscalationLimit } from './escalation.js';
 import type { RoutingDecision, RoutingPolicy } from './routing.js';
-import type { TaskOutcome, TaskSuccessScore } from './outcome.js';
+import type { LearningRecord } from './learning.js';
+import type { AttributableEvidence, TaskOutcome, TaskSuccessScore } from './outcome.js';
 
 /** What an executor reports back about one execution. */
 /**
@@ -63,6 +64,19 @@ export interface ExecutorOutcome {
   /** Adapter-level attempts, including retries and fallbacks. */
   readonly adapterAttempts: number;
   /**
+   * Whether *any* execution reported changing the workspace.
+   *
+   * `result.changedFiles` describes only the execution that produced the
+   * result, so an execution that edited files and then failed, followed by a
+   * retry that completed having changed nothing, reports an untouched
+   * workspace. Validation is planned from that count, and a plan of no checks
+   * runs nothing -- so the edits escape unvalidated entirely.
+   *
+   * Absent means the executor does not track it; callers fall back to the
+   * result's own count rather than assuming either way.
+   */
+  readonly touchedWorkspace?: boolean | undefined;
+  /**
    * Usage across every execution, not just the one that produced `result`.
    *
    * Absent means the executor does not track it; callers must then fall back to
@@ -91,6 +105,16 @@ export interface RunAttempt {
   readonly failureType: FailureType | null;
   /** Why it failed, in one line. Redacted. */
   readonly failureReason: string | null;
+  /**
+   * What the adapter itself said went wrong, before classification.
+   *
+   * Kept separate from {@link RunAttempt.failureReason}, which is the
+   * classifier's conclusion. When classification lands on `UNKNOWN` the
+   * conclusion is "could not be identified" by definition, and without this the
+   * only account of the failure is discarded -- leaving a failed run with
+   * nothing to diagnose it from.
+   */
+  readonly adapterErrorSummary: string | null;
   /** The pre-execution price projection used to reserve/limit this attempt. */
   readonly estimatedCost: number;
   /**
@@ -107,6 +131,15 @@ export interface RunAttempt {
    * the attempt that broke it rather than excused as pre-existing.
    */
   readonly attemptAttribution: AttributionReport;
+  /**
+   * Each configured acceptance criterion's verdict, in configured order.
+   *
+   * Position is the identity. The aggregate verdict says whether *all* of them
+   * passed, which is the right gate but cannot name the one that did not --
+   * and "which criterion is still unsatisfied" is the question an audit of a
+   * failed task actually has. Empty when none are configured.
+   */
+  readonly acceptanceResults: readonly (boolean | null)[];
   /**
    * Where the repository stands against the state the *task* began in.
    *
@@ -244,6 +277,32 @@ export interface RunResult {
    * `null` is not zero: a task nobody validated has an unknown result.
    */
   readonly score: TaskSuccessScore | null;
+  /**
+   * The run as evidence about the model, rather than about the repository.
+   *
+   * What learning and calibration read. Null when nothing executed. It differs
+   * from {@link RunResult.score} exactly where a check was already failing
+   * before the attempt began: that failure stays in `score`, because it is what
+   * validation observed, and is absent here, because it says nothing about the
+   * model.
+   */
+  readonly attributable: AttributableEvidence | null;
+  /**
+   * What became of this run's evidence: eligible, attempted, persisted.
+   *
+   * Null when nothing executed. Computed here rather than at recording time --
+   * learning happens before `recordRun`, so a reason derived inside telemetry
+   * would be explaining a decision it did not govern.
+   */
+  readonly learning: LearningRecord | null;
+  /**
+   * Whether the pre-run state was observed, or deliberately not.
+   *
+   * Recorded because "nobody looked" has three causes with one effect. Without
+   * it, an audit finding unknown attribution cannot tell observation being
+   * switched off from commands that could not run.
+   */
+  readonly baselineMode: BaselineMode;
   /**
    * Net effect on the repository across the whole task.
    *

@@ -24,12 +24,12 @@
  * scripted clock produces identical results.
  */
 
-import type { AgentEvent, AgentExecutionRequest, TokenUsage } from '../types/agent.js';
+import type { AgentEvent, AgentExecutionRequest } from '../types/agent.js';
 import type { BaselineMode, ExecutionSignals, ValidationReport } from '../types/execution.js';
 import type { FailureType } from '../types/failure.js';
 import type { ModelSpec } from '../types/model.js';
 import type { ContextHandoff, ExecutionAttempt } from '../types/escalation.js';
-import type { TaskOutcome, TaskSuccessScore } from '../types/outcome.js';
+import type { AttributableEvidence, TaskOutcome } from '../types/outcome.js';
 import type { RoutingDecision } from '../types/routing.js';
 import type {
   ExecutorPort,
@@ -45,17 +45,20 @@ import type { ModelRegistry } from '../registry/model-registry.js';
 import type { RoutingEngine } from '../routing/routing-engine.js';
 import type { ValidationEngine } from '../execution/validation.js';
 import type { LearnedSuccessModel } from '../learning/success-model.js';
+import type { AdmissionReason, LearningRecord } from '../types/learning.js';
 import { ExecutionMonitor } from '../execution/monitor.js';
 import { FailureClassifier } from '../execution/failure-classifier.js';
 import { StruggleMonitor } from '../execution/struggle.js';
 import { EscalationEngine, DEFAULT_ESCALATION_LIMITS } from '../escalation/escalation-engine.js';
 import type { EscalationLimits } from '../types/escalation.js';
 import { OutcomeRecorder, emptyOutcome } from '../outcome/outcome-recorder.js';
-import { observationFromOutcome } from '../learning/success-model.js';
+import { attributableEvidence } from '../outcome/attributable-evidence.js';
+import { admissionReason, observationFromOutcome } from '../learning/success-model.js';
 import { priceModelTokens } from '../pricing.js';
 import { checkVerdict, verificationVerdict } from '../execution/validation.js';
+import type { AggregatedUsage } from '../types/run.js';
 import { usageIsComplete } from '../types/run.js';
-import { compareValidation } from '../execution/attribution.js';
+import { compareValidation, statedBaseline } from '../execution/attribution.js';
 
 /**
  * Changed files assumed when planning the baseline.
@@ -412,10 +415,13 @@ export class TaskRunner {
     //
     // An agent that changed nothing cannot have broken anything, so that case
     // is skipped rather than paid for.
+    // Any execution's edits count, not only the final one's.
+    const touched = outcome.touchedWorkspace === true || outcome.result.changedFiles.length > 0;
+
     const validation =
       outcome.result.status === 'completed'
-        ? await this.#validate(request, outcome)
-        : outcome.result.changedFiles.length > 0
+        ? await this.#validate(request, outcome, touched)
+        : touched
           ? await this.#validateAfterFailure(request)
           : undefined;
 
@@ -429,8 +435,25 @@ export class TaskRunner {
     // Against the state *this attempt* began in: what this attempt is
     // answerable for. In an escalation chain where one attempt repairs a check
     // and the next re-breaks it, only the second sees the regression.
-    const taskAttribution = compareValidation(taskBaseline, validation);
-    const attemptAttribution = compareValidation(priorObservation, validation);
+    //
+    // A caller that states the prior state outright replaces the observation --
+    // resolved once, here, so the classifier and the learning filter cannot
+    // reach different conclusions about the same run.
+    const stated = this.#repositoryBrokenOverride;
+    const statedStart = stated === undefined ? undefined : statedBaseline(stated, validation);
+
+    // The task began in the state the caller stated, and that stays true for
+    // every attempt -- it is what the *task* started from.
+    const taskAttribution = compareValidation(statedStart ?? taskBaseline, validation);
+
+    // The *attempt* began there only if it is the first one. Letting the stated
+    // baseline stand in for every attempt made an escalation chain unattributable:
+    // one attempt repairs a check, the next re-breaks it, and comparing the
+    // second against the task's starting state reads that as inherited.
+    const attemptAttribution = compareValidation(
+      index === 0 ? (statedStart ?? priorObservation) : priorObservation,
+      validation,
+    );
 
     const classification = this.#classifier.classify({
       signals,
@@ -462,8 +485,14 @@ export class TaskRunner {
     // Across every execution the adapter made, not just the last. A retried
     // attempt spends tokens on each run, and pricing only the final result
     // billed a retry as though it had been a first-time success.
-    const aggregate = outcome.usage;
-    const usage = aggregate?.totals ?? outcome.result.usage ?? null;
+    const aggregate =
+      outcome.usage ??
+      // An executor that does not track executions still reports a result, and
+      // that result's usage is one execution's worth.
+      (outcome.result.usage === undefined
+        ? undefined
+        : { totals: outcome.result.usage, executions: 1, reported: 1 });
+    const usage = aggregate?.totals ?? null;
     const usageComplete =
       usage === null ? null : aggregate === undefined ? true : usageIsComplete(aggregate);
 
@@ -475,10 +504,14 @@ export class TaskRunner {
         succeeded,
         failureType: completed ? null : classification.failureType,
         failureReason: completed ? null : classification.reason,
+        adapterErrorSummary: outcome.result.errorSummary ?? null,
         estimatedCost,
-        cost: this.#cost(model, usage, request),
+        cost: this.#cost(model, aggregate, request),
         attemptAttribution,
         taskAttribution,
+        acceptanceResults: (validation?.results ?? [])
+          .filter((result) => result.check === 'acceptance')
+          .map((result) => result.passed),
         usage,
         usageComplete,
         durationMs,
@@ -544,13 +577,17 @@ export class TaskRunner {
   async #validate(
     request: RunRequest,
     outcome: Awaited<ReturnType<ExecutorPort['execute']>>,
+    touched: boolean,
   ): Promise<ValidationReport | undefined> {
     if (this.#validation === undefined) return undefined;
 
     const plan = this.#validation.planFor(
       request.features.task.taskType,
       request.features.task.scope,
-      outcome.result.changedFiles.length,
+      // The planner only distinguishes zero from nonzero, and "nonzero" has to
+      // mean any execution -- a workspace edited by an abandoned execution is
+      // edited whatever the final result says.
+      touched ? Math.max(outcome.result.changedFiles.length, 1) : 0,
     );
     if (plan.checks.length === 0) return undefined;
 
@@ -586,18 +623,31 @@ export class TaskRunner {
    * router expected to spend and an actual is what was spent, and only the
    * second belongs in a total shown to a user.
    */
-  #cost(model: ModelSpec, usage: TokenUsage | null, request: RunRequest): number {
-    if (usage !== null) {
-      return priceModelTokens(model, {
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        ...(usage.cachedInputTokens === undefined
-          ? {}
-          : { cachedInputTokens: usage.cachedInputTokens }),
-      }).totalCost;
-    }
+  #cost(model: ModelSpec, usage: AggregatedUsage | undefined, request: RunRequest): number {
+    const totals = usage?.totals ?? null;
+    const measured =
+      totals === null
+        ? 0
+        : priceModelTokens(model, {
+            inputTokens: totals.inputTokens,
+            outputTokens: totals.outputTokens,
+            ...(totals.cachedInputTokens === undefined
+              ? {}
+              : { cachedInputTokens: totals.cachedInputTokens }),
+          }).totalCost;
 
-    return this.#estimate(model, request);
+    // Executions that reported nothing still spent something. Pricing only what
+    // was reported left the request budget enforced against an undercount: a
+    // retried attempt whose first execution said nothing was billed as though
+    // it had never happened. Their tokens are unknown, so they are *estimated* —
+    // which is why such a total is recorded as `partial-usage` and kept out of
+    // cost calibration rather than reconciled as a measurement.
+    const unreported = Math.max((usage?.executions ?? 0) - (usage?.reported ?? 0), 0);
+    // An attempt costs at least one execution's worth even when the adapter
+    // never got far enough to say so, or reported no executions at all.
+    const assumed = unreported === 0 && totals === null ? 1 : unreported;
+
+    return measured + assumed * this.#estimate(model, request);
   }
 
   /** What one attempt on this model is expected to cost, before it runs. */
@@ -673,6 +723,10 @@ export class TaskRunner {
       totalCost: 0,
       // Nothing ran, so nothing was evaluated. `null`, not a zero score.
       score: null,
+      attributable: null,
+      // No outcome was ever offered, so there is no refusal to report either.
+      learning: null,
+      baselineMode: this.#baselineMode,
       // Nothing executed, so there is nothing to attribute. Null rather than an
       // empty report, which would read as "compared, and found nothing wrong".
       taskAttribution: null,
@@ -699,9 +753,15 @@ export class TaskRunner {
     const taskOutcome = this.#toTaskOutcome(request, attempts, totalCost, end);
     const score = this.#outcomes.score(taskOutcome);
 
-    if (end.outcome !== 'unverified' && end.validation?.evaluated === true) {
-      this.#learn(taskOutcome, score, end.validation);
-    }
+    // What the model is answerable for, which is not the same as what was
+    // observed. A check that was already failing is a fact about the repository;
+    // scoring the model against it marks it down for damage it did not do, and
+    // -- worse -- supplies the substantive evidence that admits the observation
+    // at all. Learning and calibration both read this narrowed view; reporting
+    // and telemetry keep the full one.
+    const attributable = attributableEvidence(taskOutcome, last?.attemptAttribution ?? null);
+
+    const learning = this.#learn(attributable, end.outcome, end.validation);
 
     return {
       requestId: request.requestId,
@@ -716,6 +776,13 @@ export class TaskRunner {
       // against the same task baseline, so the latest one carries the net
       // effect. Per-attempt blame stays on the attempts themselves.
       taskAttribution: last?.taskAttribution ?? null,
+      learning,
+      baselineMode: this.#baselineMode,
+      // Computed once, here, and carried. Calibration scores predictions
+      // against it too, and recomputing it inside telemetry would let the two
+      // drift -- with the recorded explanation describing a decision the
+      // learner never took.
+      attributable,
       signals: taskOutcome,
       question: end.question ?? null,
       reason: end.reason,
@@ -760,15 +827,39 @@ export class TaskRunner {
    * single model — a cancelled run, an unevaluated one, a provider outage, or a
    * task that took more than one model to finish.
    */
-  #learn(outcome: TaskOutcome, score: TaskSuccessScore, validation: ValidationReport): void {
-    // Failed checks are evidence too: retain negative learning while refusing
-    // runs whose checks could not establish a verdict.
-    if (this.#learned === undefined || verificationVerdict(validation) === 'unverified') return;
+  #learn(
+    attributable: AttributableEvidence,
+    outcome: RunOutcome,
+    validation: ValidationReport | undefined,
+  ): LearningRecord {
+    // Failed checks are evidence too: negative learning is retained, and only
+    // runs whose checks established nothing are refused.
+    const verified =
+      outcome !== 'unverified' &&
+      validation?.evaluated === true &&
+      verificationVerdict(validation) !== 'unverified';
 
-    const observation = observationFromOutcome(outcome, score);
-    if (observation === null) return;
+    // Both halves come from the same narrowed view. Pairing a filtered score
+    // with an unfiltered outcome would let `hasSubstantiveEvidence` read the
+    // very verdict the filter removed, and admit the observation anyway.
+    const eligibility: AdmissionReason = verified
+      ? admissionReason(attributable.outcome, attributable.score)
+      : 'unverified';
 
-    this.#learned.observe(observation, this.#clock.now());
+    if (this.#learned === undefined) {
+      // Eligibility is still reported. "Learning is off" and "this taught
+      // nothing" are different facts, and only one of them is about the run.
+      return { eligibility, attempted: false, persisted: null };
+    }
+    if (eligibility !== 'admitted') return { eligibility, attempted: false, persisted: null };
+
+    const observation = observationFromOutcome(attributable.outcome, attributable.score);
+    if (observation === null) return { eligibility, attempted: false, persisted: null };
+
+    // Whether it survives a restart is the store's to report, never inferred
+    // from this call returning.
+    const persisted = this.#learned.observe(observation, this.#clock.now());
+    return { eligibility, attempted: true, persisted };
   }
 }
 

@@ -21,6 +21,8 @@ import { mkdirSync, renameSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type {
+  AcceptanceResultRecord,
+  AttributionRecord,
   ExecutionAttemptRecord,
   CandidateRecord,
   CostReconciliation,
@@ -29,6 +31,9 @@ import type {
   OutcomeRecord,
   RequestRecord,
   RoutingRecord,
+  RunAssessmentRecord,
+  RunAudit,
+  RunAuditStore,
   TelemetryStatistics,
   TelemetryStore,
   UserSignalRecord,
@@ -124,7 +129,7 @@ export interface OpenReport {
 
 /** Records telemetry to a local SQLite file. */
 export class SqliteTelemetryStore
-  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore
+  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore, RunAuditStore
 {
   readonly enabled = true;
 
@@ -569,10 +574,10 @@ export class SqliteTelemetryStore
    * correct and idempotent — re-saving the same snapshot cannot inflate a
    * count, which is what makes a crashed run safe to repeat.
    */
-  saveLearnedStats(stats: readonly LearnedStats[]): void {
-    if (stats.length === 0) return;
+  saveLearnedStats(stats: readonly LearnedStats[]): boolean {
+    if (stats.length === 0) return false;
 
-    this.#write('learned statistics', () => {
+    return this.#write('learned statistics', () => {
       const statement = this.#db.prepare(
         `INSERT INTO learned_success
            (model_id, task_type, scope, language, observations, success_mass, updated_at)
@@ -605,6 +610,126 @@ export class SqliteTelemetryStore
    * Keyed by request and model, so replaying the same request cannot inflate
    * the history that calibration is measured over.
    */
+  recordRunAssessment(record: RunAssessmentRecord): void {
+    this.#write('run assessment', () => {
+      this.#db
+        .prepare(
+          `INSERT INTO run_assessment
+             (request_id, baseline_mode, baseline_observed, learning_eligibility,
+              learning_attempted, learning_persisted, attribution_rows,
+              assessment_version, recorded_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (request_id) DO UPDATE SET
+             baseline_mode        = excluded.baseline_mode,
+             baseline_observed    = excluded.baseline_observed,
+             learning_eligibility = excluded.learning_eligibility,
+             learning_attempted   = excluded.learning_attempted,
+             learning_persisted   = excluded.learning_persisted,
+             attribution_rows     = excluded.attribution_rows,
+             assessment_version   = excluded.assessment_version,
+             recorded_at          = excluded.recorded_at`,
+        )
+        .run(
+          record.requestId,
+          record.baselineMode,
+          bool(record.baselineObserved),
+          record.learningEligibility,
+          bool(record.learningAttempted),
+          // Null survives: nothing was attempted, so nothing could have stored.
+          nullableBool(record.learningPersisted),
+          record.attributionRows,
+          record.assessmentVersion,
+          record.recordedAt,
+        );
+    });
+  }
+
+  recordAttribution(records: readonly AttributionRecord[]): void {
+    if (records.length === 0) return;
+
+    this.#write('attribution', () => {
+      const statement = this.#db.prepare(
+        `INSERT INTO attempt_attribution
+           (request_id, attempt_index, scope, check_name, baseline, after_run, attribution)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (request_id, attempt_index, scope, check_name) DO UPDATE SET
+           baseline    = excluded.baseline,
+           after_run   = excluded.after_run,
+           attribution = excluded.attribution`,
+      );
+
+      for (const record of records) {
+        statement.run(
+          record.requestId,
+          record.attemptIndex,
+          record.scope,
+          record.check,
+          nullableBool(record.baseline),
+          nullableBool(record.after),
+          record.attribution,
+        );
+      }
+    });
+  }
+
+  recordAcceptanceResults(records: readonly AcceptanceResultRecord[]): void {
+    if (records.length === 0) return;
+
+    this.#write('acceptance results', () => {
+      const statement = this.#db.prepare(
+        `INSERT INTO acceptance_results (request_id, attempt_index, ordinal, passed)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (request_id, attempt_index, ordinal) DO UPDATE SET
+           passed = excluded.passed`,
+      );
+
+      for (const record of records) {
+        statement.run(
+          record.requestId,
+          record.attemptIndex,
+          record.ordinal,
+          nullableBool(record.passed),
+        );
+      }
+    });
+  }
+
+  loadRunAudit(requestId: string): RunAudit {
+    const assessment = this.#db
+      .prepare(`SELECT * FROM run_assessment WHERE request_id = ?`)
+      .get(requestId) as Record<string, unknown> | undefined;
+
+    const attribution = this.#db
+      .prepare(
+        `SELECT * FROM attempt_attribution
+          WHERE request_id = ?
+          ORDER BY attempt_index ASC, scope ASC, check_name ASC`,
+      )
+      .all(requestId) as Record<string, unknown>[];
+
+    const acceptance = this.#db
+      .prepare(
+        `SELECT * FROM acceptance_results
+          WHERE request_id = ?
+          ORDER BY attempt_index ASC, ordinal ASC`,
+      )
+      .all(requestId) as Record<string, unknown>[];
+
+    // Null rather than a blank record. A run nobody assessed and a run assessed
+    // as establishing nothing are different, and only the second has a row.
+    const record = assessment === undefined ? null : toAssessment(assessment);
+
+    return {
+      assessment: record,
+      attribution: attribution.map(toAttribution),
+      acceptance: acceptance.map(toAcceptance),
+      // The assessment says how many comparisons there should be, so a write
+      // that failed after it is visible rather than looking like a run with
+      // nothing to compare.
+      complete: record !== null && attribution.length === record.attributionRows,
+    };
+  }
+
   recordPredictions(records: readonly PredictionRecord[]): void {
     if (records.length === 0) return;
 
@@ -769,7 +894,7 @@ export class SqliteTelemetryStore
    * recording nothing. It is also dramatically faster: SQLite commits every
    * unwrapped statement separately, so a 250-row batch paid for 250 commits.
    */
-  #write(what: string, body: () => void): void {
+  #write(what: string, body: () => void): boolean {
     let open = false;
     try {
       this.#db.exec('BEGIN');
@@ -777,6 +902,7 @@ export class SqliteTelemetryStore
       body();
       this.#db.exec('COMMIT');
       open = false;
+      return true;
     } catch (error) {
       if (open) {
         try {
@@ -786,6 +912,7 @@ export class SqliteTelemetryStore
         }
       }
       this.#onProblem(`Could not record ${what}: ${describe(error)}`);
+      return false;
     }
   }
 }
@@ -898,6 +1025,41 @@ function parseModelList(value: unknown): string[] {
     // A malformed row is not worth failing a read over.
     return [];
   }
+}
+
+function toAssessment(row: Record<string, unknown>): RunAssessmentRecord {
+  return {
+    requestId: String(row['request_id']),
+    baselineMode: String(row['baseline_mode']),
+    baselineObserved: row['baseline_observed'] === 1,
+    learningEligibility: String(row['learning_eligibility']),
+    learningAttempted: row['learning_attempted'] === 1,
+    learningPersisted: fromNullableBool(row['learning_persisted']),
+    attributionRows: Number(row['attribution_rows']),
+    assessmentVersion: Number(row['assessment_version']),
+    recordedAt: Number(row['recorded_at']),
+  };
+}
+
+function toAcceptance(row: Record<string, unknown>): AcceptanceResultRecord {
+  return {
+    requestId: String(row['request_id']),
+    attemptIndex: Number(row['attempt_index']),
+    ordinal: Number(row['ordinal']),
+    passed: fromNullableBool(row['passed']),
+  };
+}
+
+function toAttribution(row: Record<string, unknown>): AttributionRecord {
+  return {
+    requestId: String(row['request_id']),
+    attemptIndex: Number(row['attempt_index']),
+    scope: String(row['scope']) as AttributionRecord['scope'],
+    check: String(row['check_name']),
+    baseline: fromNullableBool(row['baseline']),
+    after: fromNullableBool(row['after_run']),
+    attribution: String(row['attribution']),
+  };
 }
 
 function bool(value: boolean): number {

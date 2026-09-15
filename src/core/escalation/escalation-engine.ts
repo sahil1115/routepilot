@@ -156,12 +156,7 @@ export class EscalationEngine {
         return this.#build(context, {
           action: 'ask-user',
           target: null,
-          reason:
-            'The repository is in a state no model can work around — this needs a person, ' +
-            'not a more capable model.',
-          question:
-            'The repository appears to be broken independently of this task (for example a ' +
-            'merge conflict or unresolved dependencies). Could you fix that first?',
+          ...repositoryMessage(context.classification),
         });
 
       // --- More context, same model ---------------------------------------
@@ -585,6 +580,51 @@ export class EscalationEngine {
 
     return lines;
   }
+}
+
+/**
+ * What to say about a repository problem, which is two different problems.
+ *
+ * A merge conflict or an unresolved dependency really is something no model can
+ * work around, and saying so is useful. A check that was merely *already
+ * failing* is not the same claim at all — it may be the very thing RoutePilot
+ * was asked to fix, and "the repository is in a state no model can work around,
+ * could you fix that first?" is then both wrong and insulting.
+ *
+ * RoutePilot cannot tell those apart on its own: it knows a check was red
+ * before and is red now, not whether that check is what the task was about.
+ * `routing.acceptance` is where a user says what done means, so the honest
+ * response is to describe what was observed and point at the mechanism.
+ *
+ * The distinction is carried by the rule that fired, which is already on the
+ * classification, so nothing new has to be plumbed for it.
+ */
+function repositoryMessage(classification: FailureClassification): {
+  reason: string;
+  question: string;
+} {
+  if (classification.signals.includes('signal.pre-existing-failure')) {
+    return {
+      reason:
+        'The checks that are failing were already failing before this run, so nothing here ' +
+        'shows the model made anything worse — and nothing shows it did what was asked ' +
+        'either.',
+      question:
+        'These checks were already failing before the run, so RoutePilot cannot tell whether ' +
+        'fixing them was the task or whether they are unrelated. If they are the task, ' +
+        'setting "routing.acceptance" to a command that passes only once it is done lets ' +
+        'RoutePilot judge that itself — and escalate to a stronger model when it is not.',
+    };
+  }
+
+  return {
+    reason:
+      'The repository is in a state no model can work around — this needs a person, ' +
+      'not a more capable model.',
+    question:
+      'The repository appears to be broken independently of this task (for example a ' +
+      'merge conflict or unresolved dependencies). Could you fix that first?',
+  };
 }
 
 function percent(value: number): string {
