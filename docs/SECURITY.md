@@ -215,19 +215,22 @@ oversights awaiting a patch.
 ## Limitations
 
 1. **`session`, `daily` and `monthly` budgets are not enforced.** A long session
-   can exceed them without RoutePilot noticing.
-2. **No adapter has been verified against its real tool**, so the process-spawning
-   paths described above are exercised only against stub processes.
-3. **Redaction is pattern-based.** It catches the credential shapes it knows;
+   can exceed them without RoutePilot noticing. Only the per-request budget is
+   applied during a run.
+2. **Redaction is pattern-based.** It catches the credential shapes it knows;
    an unusual format could survive. The real defence is having nowhere to store
    one.
-4. **No dependency audit or pinning policy** beyond a lockfile.
-5. **The VS Code extension has never been run in VS Code**, so the settings
-   narrowing described above is verified against a fake host only. See
-   [EXTENSION.md](EXTENSION.md).
-6. **RoutePilot trusts its configuration file.** A malicious `routepilot.config.json`
+3. **No dependency pinning policy** beyond a lockfile; direct dependencies are
+   declared as ranges. `npm run gate` does run `npm audit --audit-level=low`.
+4. **RoutePilot trusts its configuration file.** A malicious `routepilot.config.json`
    could point at a hostile endpoint. It is treated as trusted input, like any
    other config file in a repository you have chosen to open.
-7. **Baseline validation is not established to be side-effect free.** It runs the
+5. **Baseline validation is not established to be side-effect free.** It runs the
    workspace's own build and test commands an extra time per task, and whatever
    those commands do, they do twice. See above.
+
+Two entries were removed once the evidence contradicted them: both agent
+adapters have been verified against their real tools, and the VS Code extension
+has been run in real VS Code. See
+[`src/adapters/verification.ts`](../src/adapters/verification.ts) and
+[EXTENSION.md](EXTENSION.md) for the dated records.
