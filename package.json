@@ -2,7 +2,7 @@
   "name": "routepilot",
   "version": "0.9.7",
   "private": true,
-  "description": "RoutePilot â€” choose the cheapest path to success. An intelligent coding-agent model router.",
+  "description": "RoutePilot — choose the cheapest path to success. An intelligent coding-agent model router.",
   "author": "Sahil",
   "contributors": [
     "Sahil"

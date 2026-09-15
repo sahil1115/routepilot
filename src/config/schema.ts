@@ -16,6 +16,7 @@
 import { z } from 'zod';
 
 import { AVAILABILITY_STATES } from '../core/types/common.js';
+import { BASELINE_MODES } from '../core/types/execution.js';
 import { FLEET_TIERS, MODEL_TIERS, SKILL_DIMENSIONS } from '../core/types/model.js';
 import { AUTH_KINDS, PROVIDER_KINDS } from '../core/types/provider.js';
 import { SHADOW_POLICY_IDS } from '../core/shadow/policies.js';
@@ -148,6 +149,7 @@ const providerSchema = z.strictObject({
 
 const routingSchema = z.strictObject({
   acceptance: z.array(z.string().trim().min(1)).optional(),
+  baseline: z.enum(BASELINE_MODES).default('observe'),
   minimumSuccessProbability: unitInterval.default(0.85),
   maxRisk: unitInterval.default(0.5),
   maxLatencySeconds: z.number().positive().default(900),

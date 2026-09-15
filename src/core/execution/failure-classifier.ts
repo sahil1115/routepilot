@@ -49,6 +49,22 @@ const CONTEXT_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
+ * Budget signatures.
+ *
+ * Deliberately narrow, and matched against the adapter's own error summary
+ * only. A bare "budget" is an ordinary English word that appears constantly in
+ * the source and tests of anything financial; requiring it to sit beside an
+ * exhaustion verb is what separates a report from a coincidence.
+ */
+const BUDGET_PATTERNS: readonly RegExp[] = [
+  /budget.{0,20}(exceeded|exhausted|reached|remaining)/i,
+  /(exceeded|exhausted|over).{0,20}budget/i,
+  /spend(ing)? limit/i,
+  /insufficient (credit|funds|balance|quota)/i,
+  /quota (exceeded|exhausted)/i,
+];
+
+/**
  * Environment signatures.
  *
  * Deliberately broad. Misclassifying an environment failure as model weakness
@@ -110,6 +126,12 @@ const FLAKY_PATTERNS: readonly RegExp[] = [
   /retry(ing)? (the )?test/i,
 ];
 
+/**
+ * Signatures about the *world*, which attribution has no say over.
+ *
+ * A refused connection or an overloaded provider is what it is however the
+ * repository looked beforehand, so these stay authoritative.
+ */
 const PATTERN_RULES: readonly PatternRule[] = [
   {
     failureType: 'ENVIRONMENT_FAILURE',
@@ -123,13 +145,23 @@ const PATTERN_RULES: readonly PatternRule[] = [
     reason: 'the error names a provider-side problem',
     patterns: PROVIDER_PATTERNS,
   },
-  {
-    failureType: 'REPOSITORY_PROBLEM',
-    rule: 'text.repository',
-    reason: 'the error names a pre-existing repository problem',
-    patterns: REPOSITORY_PATTERNS,
-  },
 ];
+
+/**
+ * The repository signature, held back so attribution can contradict it.
+ *
+ * It used to sit in the loop above and therefore ran *before* any baseline was
+ * consulted — a second route around attribution. "Cannot find module 'x'" is a
+ * repository problem when the dependency was always missing, and the model's
+ * doing when the model deleted it, and the text is identical either way. Proof
+ * that this attempt broke a check that was passing outranks the wording.
+ */
+const REPOSITORY_TEXT: PatternRule = {
+  failureType: 'REPOSITORY_PROBLEM',
+  rule: 'text.repository',
+  reason: 'the error names a pre-existing repository problem',
+  patterns: REPOSITORY_PATTERNS,
+};
 
 /** Options for {@link FailureClassifier}. */
 export interface FailureClassifierOptions {
@@ -184,8 +216,19 @@ export class FailureClassifier {
       return build('USER_CANCELLED', 1, 'the user cancelled the run', ['signal.cancelled']);
     }
 
-    // 2. Budget. Explicit and unambiguous.
-    if (evidence.adapterFailureType === 'BUDGET_EXCEEDED' || /budget/i.test(text)) {
+    // 2. Budget — but only where budgets are actually reported.
+    //
+    //    This matched `/budget/i` against *every* failed check's output, which
+    //    includes up to `MAX_OUTPUT` characters of test results. A repository
+    //    with a test named "budget calculations should round cents" therefore
+    //    reported its failing suite as an exhausted budget, and since
+    //    `BUDGET_EXCEEDED` stops the run outright that was not a mislabel but a
+    //    halt. Spending is something the adapter and the runner know about;
+    //    a test suite does not, so its output no longer votes on it.
+    if (
+      evidence.adapterFailureType === 'BUDGET_EXCEEDED' ||
+      matches(evidence.adapterErrorSummary ?? '', BUDGET_PATTERNS)
+    ) {
       return build('BUDGET_EXCEEDED', 0.95, 'the run stopped because a budget was exhausted', [
         'signal.budget',
       ]);
@@ -230,16 +273,37 @@ export class FailureClassifier {
       );
     }
 
-    // 6. Textual signatures, in order of how conclusively they explain things.
+    // 6. Textual signatures about the world. Environment and provider only;
+    //    the repository signature waits until attribution has been consulted.
     for (const rule of PATTERN_RULES) {
       if (matches(text, rule.patterns)) {
         return build(rule.failureType, 0.8, rule.reason, [rule.rule]);
       }
     }
 
-    // 7. A repository that was already failing validation before the run
-    //    cannot have been broken by it.
-    if (evidence.repositoryBrokenBeforeRun === true && validationFailed(evidence)) {
+    // What this attempt is answerable for, and the evidence that it is. Both
+    // are needed before either repository verdict below, because "the check was
+    // already red" is the weakest claim in this file and must not outrank
+    // positive evidence pointing at the model.
+    const prior = priorState(evidence);
+    const weakness = this.#modelWeaknessEvidence(signals, evidence, prior);
+
+    // 7a. A repository signature in the text, unless this attempt is *proven*
+    //     to have broken something that was passing. "Cannot find module" reads
+    //     the same whether the dependency was always absent or the model
+    //     removed it, and only the comparison can tell those apart.
+    if (!prior.newRegression && matches(text, REPOSITORY_TEXT.patterns)) {
+      return build(REPOSITORY_TEXT.failureType, 0.8, REPOSITORY_TEXT.reason, [
+        REPOSITORY_TEXT.rule,
+      ]);
+    }
+
+    // 7b. Everything failing here was already failing, and nothing else points
+    //     at the model. The second half matters: an unmet acceptance criterion
+    //     or a model visibly flailing is independent evidence, and letting an
+    //     inherited failure mask it is how "the model did not do the task"
+    //     became "your repository is broken, fix it yourself".
+    if (prior.preexistingOnly && weakness.length === 0 && validationFailed(evidence)) {
       return build(
         'REPOSITORY_PROBLEM',
         0.85,
@@ -269,7 +333,6 @@ export class FailureClassifier {
     }
 
     // 10. Model weakness — only with positive evidence.
-    const weakness = this.#modelWeaknessEvidence(signals, evidence);
     if (weakness.length > 0) {
       return build(
         'MODEL_WEAKNESS',
@@ -309,6 +372,7 @@ export class FailureClassifier {
   #modelWeaknessEvidence(
     signals: ExecutionSignals,
     evidence: ClassificationEvidence,
+    prior: PriorState,
   ): { rule: string; reason: string }[] {
     const found: { rule: string; reason: string }[] = [];
 
@@ -343,13 +407,12 @@ export class FailureClassifier {
     // reports edits it never emitted events for.
     const changed = signals.fileChanges > 0 || (evidence.changedFiles?.length ?? 0) > 0;
 
-    if (
-      changed &&
-      evidence.repositoryBrokenBeforeRun !== true &&
-      (validationCheckFailed(evidence, 'build') ||
-        validationCheckFailed(evidence, 'tests') ||
-        validationCheckFailed(evidence, 'syntax'))
-    ) {
+    // Requires a *proven* new failure, not merely the absence of a claim that
+    // the repository was broken. The guard used to be `!== true`, which an
+    // unstated baseline satisfied -- so with nothing observed at all, every
+    // failing check after a run became the model's fault. The reason string
+    // says "was passing before", and now something has actually checked.
+    if (changed && prior.newRegression) {
       found.push({
         rule: 'weakness.broke-validation',
         reason: 'the changes it made fail validation that was passing before',
@@ -358,6 +421,50 @@ export class FailureClassifier {
 
     return found;
   }
+}
+
+/**
+ * What is known about the state this attempt began in.
+ *
+ * Both fields are claims that something was *established*, so the unknown case
+ * is `false` for each rather than a third value: a rule asking "did this attempt
+ * break something" and a rule asking "was everything already broken" both get
+ * "no" when nobody looked, and neither fires. That is the honest answer, and it
+ * is what stops an unobserved baseline reading as a healthy one.
+ */
+interface PriorState {
+  /** A check that was passing before this attempt is failing now. */
+  readonly newRegression: boolean;
+  /** Something is failing, and every comparable failure pre-dates the attempt. */
+  readonly preexistingOnly: boolean;
+}
+
+/**
+ * Resolve the comparison and the caller's own statement into one view.
+ *
+ * The explicit boolean wins. A caller that knows the answer is more
+ * authoritative than a comparison which may have established nothing, and an
+ * always-supplied "unknown" report must not be able to shadow it.
+ */
+function priorState(evidence: ClassificationEvidence): PriorState {
+  const stated = evidence.repositoryBrokenBeforeRun;
+
+  if (stated !== undefined) {
+    const failed = validationFailed(evidence);
+    // "Known healthy, and something is failing now" is a new failure by
+    // definition; "known broken" makes every failure inherited. Neither is per
+    // check, which is precisely why the structured report is preferred when no
+    // one has stated anything.
+    return { newRegression: !stated && failed, preexistingOnly: stated && failed };
+  }
+
+  const attribution = evidence.attribution;
+  if (attribution === undefined) return { newRegression: false, preexistingOnly: false };
+
+  return {
+    newRegression: attribution.newRegression,
+    preexistingOnly: attribution.preexistingOnly,
+  };
 }
 
 /** Assemble every piece of text worth pattern-matching. */

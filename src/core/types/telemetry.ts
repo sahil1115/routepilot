@@ -100,7 +100,15 @@ export interface ExecutionAttemptRecord {
   /** Actual priced usage when available, otherwise the projection. */
   readonly cost: number;
   /** Whether cost was measured from provider usage or falls back to an estimate. */
-  readonly costSource: 'reported-usage' | 'estimate';
+  /**
+   * Where `cost` came from.
+   *
+   * `partial-usage` means the adapter ran more than once for this attempt and
+   * only some executions reported their tokens, so the figure is a floor rather
+   * than a measurement. Cost reconciliation selects `reported-usage` only, so
+   * such rows are excluded from calibration instead of quietly widening it.
+   */
+  readonly costSource: 'reported-usage' | 'partial-usage' | 'estimate';
   readonly inputTokens: number | null;
   readonly outputTokens: number | null;
   readonly cachedInputTokens: number | null;

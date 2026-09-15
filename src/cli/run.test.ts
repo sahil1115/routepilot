@@ -326,6 +326,29 @@ describe('the nested-session guard', () => {
     expect(result.run).toBeNull();
   });
 
+  it('does not execute a blocked adapter when another is available', async () => {
+    // The defect. `usable` was computed, used only to decide whether to refuse,
+    // and then execution received the *unfiltered* registry. With both adapters
+    // installed the guard therefore passed -- one usable adapter exists -- and
+    // selection, which orders by id, picked `claude-code` regardless.
+    const registry = new AgentRegistry();
+    registry.register(new FakeAgentAdapter({ id: 'claude-code' }));
+    registry.register(new FakeAgentAdapter({ id: 'cursor-cli' }));
+
+    const result = await runTask({
+      ...BASE,
+      route: routeResult(),
+      registry,
+      execute: true,
+      env: { CLAUDECODE: '1' },
+    });
+
+    // It runs -- cursor-cli is usable -- but never through the blocked adapter.
+    expect(result.refusal).toBeNull();
+    expect(result.run?.attempts.map((attempt) => attempt.adapterId)).not.toContain('claude-code');
+    expect(result.run?.attempts[0]?.adapterId).toBe('cursor-cli');
+  });
+
   it('still produces a plan inside such a session', async () => {
     // Refusing to *execute* is right; refusing to answer "what would you do" is
     // not, and would make the command useless in the environment where it is

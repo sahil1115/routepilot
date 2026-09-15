@@ -7,6 +7,7 @@
  * `exactOptionalPropertyTypes` honest instead of forcing casts at the boundary.
  */
 
+import type { BaselineMode } from '../core/types/execution.js';
 import type { FleetTier, ModelSpec } from '../core/types/model.js';
 import type { CostCalibrationPolicy } from '../core/routing/cost-calibration.js';
 import type { ProviderSpec } from '../core/types/provider.js';
@@ -15,6 +16,15 @@ import type { ProviderSpec } from '../core/types/provider.js';
 export interface RoutingConfig {
   /** Shell commands that check task acceptance criteria, run in the workspace. */
   readonly acceptance?: readonly string[] | undefined;
+  /**
+   * Whether the workspace is validated *before* the agent runs.
+   *
+   * `observe` (the default) pays for one extra pass of the repository's own
+   * checks so that a failure which already existed is not blamed on the model,
+   * does not buy an escalation, and does not train P(success) downwards.
+   * `skip` saves that time and leaves every attribution unknown.
+   */
+  readonly baseline: BaselineMode;
   /** A model is only selectable when its estimated success probability meets this. */
   readonly minimumSuccessProbability: number;
   /** Upper bound on estimated task risk, in [0, 1]. */

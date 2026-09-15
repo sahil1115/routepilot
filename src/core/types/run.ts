@@ -12,6 +12,7 @@
  */
 
 import type { AgentEvent, AgentExecutionRequest, AgentResult, TokenUsage } from './agent.js';
+import type { AttributionReport } from './execution.js';
 import type { FailureType } from './failure.js';
 import type { RoutingFeatures } from './features.js';
 import type { ModelSpec } from './model.js';
@@ -20,6 +21,33 @@ import type { RoutingDecision, RoutingPolicy } from './routing.js';
 import type { TaskOutcome, TaskSuccessScore } from './outcome.js';
 
 /** What an executor reports back about one execution. */
+/**
+ * Token usage across every execution made for one attempt.
+ *
+ * An adapter may run the agent more than once for a single attempt -- the
+ * registry retries provider, environment, tool and flaky failures -- and each
+ * execution spends real tokens. Only the last result was ever forwarded, so
+ * every retried attempt was billed for a fraction of what it cost.
+ *
+ * `reported` is carried beside `totals` because a partial sum and a complete
+ * one are different facts. An execution that reported nothing contributes
+ * nothing: it is never counted as zero tokens, which would price a real call as
+ * free.
+ */
+export interface AggregatedUsage {
+  /** Summed over the executions that reported usage. Null when none did. */
+  readonly totals: TokenUsage | null;
+  /** Executions actually run, including retries. */
+  readonly executions: number;
+  /** How many of those reported their usage. */
+  readonly reported: number;
+}
+
+/** Whether a usage total covers every execution it is attributed to. */
+export function usageIsComplete(usage: AggregatedUsage): boolean {
+  return usage.executions > 0 && usage.reported === usage.executions;
+}
+
 export interface ExecutorOutcome {
   readonly result: AgentResult;
   /** The adapter that produced the result, or `null` if none could run. */
@@ -34,6 +62,13 @@ export interface ExecutorOutcome {
   readonly events: readonly AgentEvent[];
   /** Adapter-level attempts, including retries and fallbacks. */
   readonly adapterAttempts: number;
+  /**
+   * Usage across every execution, not just the one that produced `result`.
+   *
+   * Absent means the executor does not track it; callers must then fall back to
+   * `result.usage` rather than assuming nothing was spent.
+   */
+  readonly usage?: AggregatedUsage | undefined;
 }
 
 /**
@@ -63,8 +98,35 @@ export interface RunAttempt {
    * not report usage.  `usage` below says which of those two cases applies.
    */
   readonly cost: number;
+  /**
+   * What this attempt is answerable for, against the state *it* began in.
+   *
+   * The comparison blame reads. For the first attempt its baseline is the task
+   * baseline; afterwards it is the previous attempt's own observation, so an
+   * attempt that re-breaks something an earlier one repaired is attributed to
+   * the attempt that broke it rather than excused as pre-existing.
+   */
+  readonly attemptAttribution: AttributionReport;
+  /**
+   * Where the repository stands against the state the *task* began in.
+   *
+   * The comparison reporting reads. Net effect so far, which is the question a
+   * user asks — and which can legitimately disagree with the one above: a suite
+   * that was red at the start and is red now is unchanged for the task while
+   * being this attempt's regression, if an earlier attempt had fixed it.
+   */
+  readonly taskAttribution: AttributionReport;
   /** Reported token usage. Null is unknown, never a synthetic zero. */
   readonly usage: TokenUsage | null;
+  /**
+   * Whether `usage` covers every execution this attempt paid for.
+   *
+   * `null` when no usage was reported at all. `false` means the adapter ran
+   * more than once and only some executions reported, so the total is a floor
+   * rather than a measurement -- it must not be reconciled against an estimate
+   * as though it were measured.
+   */
+  readonly usageComplete: boolean | null;
   readonly durationMs: number;
   readonly changedFiles: readonly string[];
   /** Validation checks that failed on this attempt. */
@@ -182,6 +244,14 @@ export interface RunResult {
    * `null` is not zero: a task nobody validated has an unknown result.
    */
   readonly score: TaskSuccessScore | null;
+  /**
+   * Net effect on the repository across the whole task.
+   *
+   * Null when nothing executed. Per-attempt attribution lives on each
+   * {@link RunAttempt}; this is the task-level view, and the two are kept apart
+   * because an escalation chain can repair and re-break the same check.
+   */
+  readonly taskAttribution: AttributionReport | null;
   /**
    * The signals the score was computed from.
    *

@@ -20,7 +20,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { AgentRegistry } from '../adapters/registry.js';
+import { AgentRegistry } from '../adapters/registry.js';
 import { RegistryExecutor } from '../adapters/executor.js';
 import { forceEscalation, type ForcedFailure } from '../adapters/force-escalation.js';
 import { acceptanceCommands } from '../infra/acceptance-commands.js';
@@ -202,6 +202,14 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
   const usable = built.registry.list().filter((adapter) => !nested.includes(adapter.id));
   if (usable.length === 0) return refuse('nested-session', built.probes);
 
+  // Execution gets the *filtered* registry, not the one the filter was derived
+  // from. Until this was separated, `usable` decided only whether to refuse, and
+  // the run then executed `built.registry` with the blocked adapter still in it
+  // -- so with both adapters installed inside a Claude Code session, selection
+  // (which orders by id) picked `claude-code` anyway. The guard reported itself
+  // satisfied while doing nothing, which is the failure mode it exists to stop.
+  const runnable = new AgentRegistry(usable);
+
   // A selection that knowingly exceeds the request budget is only ever an
   // explicitly requested model (the router never picks one past the budget on
   // its own). What happens next is the configured behaviour, and never
@@ -224,7 +232,7 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
       ? new LearnedSuccessModel(options.store, toLearningPolicy(config))
       : undefined;
 
-  const executor = new RegistryExecutor(built.registry);
+  const executor = new RegistryExecutor(runnable);
   if (options.forceEscalation !== undefined) {
     options.onProblem?.(
       `Dev harness: injecting ${options.forceEscalation}; learning and telemetry are disabled. ` +
@@ -248,6 +256,10 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
       ...(options.forceEscalation === 'provider-failure' ? { maxRetriesPerModel: 0 } : {}),
     },
     ...(learned === undefined ? {} : { learned }),
+    // Observed, not assumed. Until this was passed the runner defaulted the
+    // pre-run state to "healthy", so a repository that was already failing had
+    // its failures blamed on the model, escalated away from, and learned from.
+    baseline: config.routing.baseline,
     // Checks are derived from the workspace's own manifest scripts. Nothing is
     // invented: a check is configured only where the repository declares a
     // script for it, and a repository that declares none is validated by

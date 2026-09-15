@@ -77,6 +77,10 @@ function runnerWith(options: {
         runner: new ScriptedCommandRunner(options.failing ?? []),
         ...(options.commands === undefined ? {} : { commands: options.commands }),
       }),
+      // These tests ask what evidence may train the router, given a failure the
+      // model caused. The repository being sound beforehand is their premise,
+      // so it is stated; attribution has its own tests.
+      repositoryBrokenBeforeRun: false,
     }),
   };
 }

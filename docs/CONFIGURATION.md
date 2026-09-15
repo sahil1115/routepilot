@@ -193,9 +193,33 @@ the fleet. Selected model ids are recorded as they always have been.
   "maxRetriesPerModel": 1,
   "maxExecutionTimeMs": 900000,       // optional: wall-clock cap across every attempt
   "modelOverrideEnabled": false,      // may the router override an explicit --model?
-  "acceptance": []                    // shell commands proving the task was done
+  "acceptance": [],                   // shell commands proving the task was done
+  "baseline": "observe"               // validate before the run, so a pre-existing
+                                      // failure is not blamed on the model
 }
 ```
+
+### `baseline` — telling a pre-existing failure from a new one
+
+Before the agent runs, RoutePilot validates the workspace with the repository's
+own checks, and compares that against the same checks afterwards.
+
+Without it, "the tests are failing" is all RoutePilot can see, and it has no way
+to know whether the model caused that. It used to assume the repository was
+healthy beforehand — so a repository that arrived with one failing test had that
+failure blamed on the model, bought an escalation to a more expensive model that
+could not possibly fix it, and trained the router to think less of a model that
+had done nothing wrong.
+
+| Value                   | Behaviour                                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `"observe"` _(default)_ | Runs the comparable checks before execution. Costs one extra pass of your build and test commands; no extra model spend. |
+| `"skip"`                | Runs nothing beforehand. Faster, and every attribution stays **unknown** — which is not the same as "healthy".           |
+
+Acceptance criteria are deliberately excluded from the baseline. A criterion
+describes the task being asked for, so it is _expected_ to fail before the run —
+"fix the login bug" ships a check that proves the bug is there. Comparing it
+against a baseline would turn the evidence of success into a regression.
 
 `modelOverrideEnabled` defaults to **false**. An explicit choice is a decision,
 not a hint.
@@ -203,6 +227,22 @@ not a hint.
 `maxEscalationsPerTask`, `maxRetriesPerModel` and `maxExecutionTimeMs` are the
 limits `routepilot run --execute` applies during execution. Until Phase 24 the
 first two were validated and then ignored in favour of built-in defaults.
+
+#### Two retry limits, not one
+
+`maxRetriesPerModel` is the **orchestration** limit: how many times RoutePilot
+re-prompts the same model after classifying a failure. Beneath it the adapter
+registry has its own **transport** limit, which re-runs the agent on provider,
+environment, tool and flaky failures before returning at all. The two are
+deliberately separate — one reacts to a judged failure, the other to a call that
+did not land — and `maxRetriesPerModel` does not bound the second.
+
+The practical consequence is that one attempt can cost more than one execution.
+Those executions are now summed into the attempt's cost, so the request budget
+sees the real total. Where only some of them reported their tokens the sum is a
+floor rather than a measurement, is recorded as `partial-usage`, and is excluded
+from cost calibration rather than being reconciled as though it had been
+measured.
 
 ### `acceptance` — proving the task was actually done
 

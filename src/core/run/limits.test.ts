@@ -68,6 +68,9 @@ function runner(
         commands: { tests: { command: 'npm', args: ['run', 'test'] } },
       }),
       clock: steppingClock(),
+      // These tests are about cost and escalation limits, given a failure the
+      // model is answerable for. A sound starting repository is their premise.
+      repositoryBrokenBeforeRun: false,
     }),
   };
 }

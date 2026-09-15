@@ -111,6 +111,9 @@ function finishedRun(overrides: Partial<TaskOutcome> = {}): RunResult {
     score: new OutcomeRecorder().score(signals),
     signals,
     question: null,
+    // Not the subject here: these tests ask what `recordRun` does with an
+    // outcome, and nothing was compared.
+    taskAttribution: null,
     reason: 'recorded for calibration',
   };
 }

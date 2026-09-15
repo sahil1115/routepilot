@@ -67,7 +67,7 @@
           ],
           "default": null,
           "minimum": 0,
-          "markdownDescription": "Spending limit for one request. **May only lower the configured budget, never raise it** â€” a workspace settings file arrives with a repository and is not trusted to widen a limit."
+          "markdownDescription": "Spending limit for one request. **May only lower the configured budget, never raise it** — a workspace settings file arrives with a repository and is not trusted to widen a limit."
         },
         "routepilot.minimumSuccessProbability": {
           "type": [
@@ -85,7 +85,7 @@
             "null"
           ],
           "default": null,
-          "markdownDescription": "Allow deliberate experiments. **May only switch exploration off, never on** â€” enabling it is a decision for the configuration file, not for a repository you cloned."
+          "markdownDescription": "Allow deliberate experiments. **May only switch exploration off, never on** — enabling it is a decision for the configuration file, not for a repository you cloned."
         },
         "routepilot.operationMode": {
           "type": "string",

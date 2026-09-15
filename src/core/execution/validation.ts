@@ -249,6 +249,28 @@ export class ValidationEngine {
   }
 }
 
+/**
+ * One check's verdict across a whole report.
+ *
+ * A check can appear more than once — every configured acceptance command is
+ * its own result — so the aggregate is decisive-failure-first: any failure
+ * fails it, any result that established nothing leaves it unestablished, and a
+ * check with no results at all is `null` rather than `false`.
+ *
+ * Shared because the same question is asked in three places now — the outcome
+ * record, the baseline, and the comparison between them — and three copies of
+ * "is this check green" is how they come to disagree.
+ */
+export function checkVerdict(
+  report: ValidationReport | undefined,
+  check: ValidationCheck,
+): boolean | null {
+  const results = report?.results.filter((result) => result.check === check) ?? [];
+  if (results.some((result) => result.passed === false)) return false;
+  if (results.length === 0 || results.some((result) => result.passed === null)) return null;
+  return true;
+}
+
 /** A configured acceptance gate cannot be satisfied by other passing checks. */
 export function verificationVerdict(report: ValidationReport | undefined): VerificationVerdict {
   if (report === undefined) return 'unverified';

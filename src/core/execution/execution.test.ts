@@ -426,6 +426,50 @@ describe('FailureClassifier', () => {
     expect(withText(text).failureType).toBe(expected);
   });
 
+  it('does not read a failing test as an exhausted budget', () => {
+    // The defect: `/budget/i` was matched against every failed check's output,
+    // which carries up to 4,000 characters of test results. A repository whose
+    // suite mentions budgets reported itself out of money -- and since
+    // BUDGET_EXCEEDED stops the run outright, that was a halt rather than a
+    // mislabel. A test suite knows nothing about spending, so it no longer
+    // votes on it.
+    const failingSuite = classifier.classify({
+      signals: emptySignals(),
+      changedFiles: ['src/billing.ts'],
+      validation: {
+        plan: { checks: ['tests'], rationale: 'x' },
+        results: [
+          {
+            check: 'tests',
+            passed: false,
+            summary: 'tests failed with exit code 1',
+            output: 'FAIL src/billing.test.ts > budget calculations should round cents',
+            durationMs: 1,
+          },
+        ],
+        passed: false,
+        evaluated: true,
+        skipped: [],
+      },
+    });
+
+    expect(failingSuite.failureType).not.toBe('BUDGET_EXCEEDED');
+  });
+
+  it('still recognises a budget the adapter actually reported', () => {
+    // Narrowed, not removed. Both the explicit failure type and a budget the
+    // adapter describes in prose must still classify.
+    expect(
+      classifier.classify({ signals: emptySignals(), adapterFailureType: 'BUDGET_EXCEEDED' })
+        .failureType,
+    ).toBe('BUDGET_EXCEEDED');
+
+    expect(withText('request budget exhausted after 3 attempts').failureType).toBe(
+      'BUDGET_EXCEEDED',
+    );
+    expect(withText('stopping: spending limit reached').failureType).toBe('BUDGET_EXCEEDED');
+  });
+
   it('never returns MODEL_WEAKNESS without positive evidence', () => {
     // The most important property in the file: an unexplained failure must be
     // UNKNOWN, because MODEL_WEAKNESS is the only classification that updates

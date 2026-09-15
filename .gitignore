@@ -34,3 +34,6 @@ npm-debug.log*
 
 # local development log — kept on disk, not published
 logs.md
+
+# local implementation plan — kept on disk, not published
+docs/PHASE_29_PLAN.md

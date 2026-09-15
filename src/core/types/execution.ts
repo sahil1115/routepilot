@@ -103,6 +103,22 @@ export const VALIDATION_CHECKS = [
 /** Independent of whether the adapter finished its execution. */
 export type VerificationVerdict = 'verified' | 'unverified' | 'failed';
 
+/** Whether the pre-execution state of the workspace is observed. */
+export const BASELINE_MODES = ['observe', 'skip'] as const;
+
+/**
+ * Whether the pre-execution state of the workspace is observed.
+ *
+ * `observe` runs the comparable regression checks *before* the agent executes,
+ * so a failure that already existed can be told from one the run introduced.
+ * It costs one extra pass of the workspace's own checks and no model spend.
+ *
+ * `skip` runs nothing beforehand. That is not the same as a healthy
+ * repository — it leaves the baseline **unknown**, and the honest consequence
+ * is that no failure can be attributed to the model with confidence.
+ */
+export type BaselineMode = (typeof BASELINE_MODES)[number];
+
 /** A check the validation engine can run. */
 export type ValidationCheck = (typeof VALIDATION_CHECKS)[number];
 
@@ -159,6 +175,79 @@ export interface ValidationReport {
   readonly skipped: readonly ValidationCheck[];
 }
 
+/** How one check's result relates to the same check before the run. */
+export const CHECK_ATTRIBUTIONS = [
+  /** Green before, green after. */
+  'unchanged-pass',
+  /** Green before, failing after. The attempt did this. */
+  'new-failure',
+  /**
+   * Failing before, and failing now.
+   *
+   * Claims only that: the check was already red and no *additional* damage to
+   * it was established. Comparison is per check command, not per test identity,
+   * so a suite that failed one test before and five now reads the same as one
+   * that failed the identical test twice. It is evidence that blame cannot be
+   * assigned here, not proof that nothing changed underneath.
+   */
+  'preexisting-failure',
+  /** Failing before, green after. The attempt repaired it. */
+  'failure-resolved',
+  /** Nothing established what it looked like beforehand. */
+  'unknown-baseline',
+  /** Nothing to compare: it did not run after, or it is an acceptance check. */
+  'not-comparable',
+] as const;
+
+/** How one check's result relates to the same check before the run. */
+export type CheckAttribution = (typeof CHECK_ATTRIBUTIONS)[number];
+
+/** One check, before and after. */
+export interface CheckComparison {
+  readonly check: ValidationCheck;
+  /** Verdict before the run. `null` means nothing established it. */
+  readonly baseline: boolean | null;
+  /** Verdict after the run. `null` means it did not produce one. */
+  readonly after: boolean | null;
+  readonly attribution: CheckAttribution;
+}
+
+/**
+ * What this attempt can and cannot be held responsible for.
+ *
+ * Four separate questions, deliberately not one `success` boolean: a caller
+ * deciding whether to escalate, whether to learn, and what to tell the user is
+ * asking three different things, and overloading one flag with all of them is
+ * how they came to disagree.
+ */
+export interface AttributionReport {
+  /** Whether anything was established about the pre-run state at all. */
+  readonly baselineObserved: boolean;
+  /** Every comparable check, in the order the plans named them. */
+  readonly comparisons: readonly CheckComparison[];
+  /** A check that was passing before this attempt is failing now. */
+  readonly newRegression: boolean;
+  /**
+   * Something is failing, and every comparable failure pre-dates the attempt.
+   *
+   * False when nothing failed — "nothing is wrong" is not the same claim as
+   * "what is wrong was already wrong".
+   */
+  readonly preexistingOnly: boolean;
+  /** A check is failing and nothing established whether it was failing before. */
+  readonly unknownAttribution: boolean;
+  /**
+   * A configured acceptance criterion is failing after the attempt.
+   *
+   * `false` means **no failure was observed**, which is not the same as
+   * satisfied: with no criteria configured, or with one that could not run,
+   * nothing was established either way. A caller asking whether the task was
+   * actually done must read the tri-state `checkVerdict(report, 'acceptance')`,
+   * where `null` says so; this flag only ever reports a definite failure.
+   */
+  readonly acceptanceFailed: boolean;
+}
+
 /** Everything the failure classifier is allowed to look at. */
 export interface ClassificationEvidence {
   readonly signals: ExecutionSignals;
@@ -180,9 +269,26 @@ export interface ClassificationEvidence {
   /** How ambiguous the task was, in [0, 1] (from the classifier). */
   readonly taskAmbiguity?: number | undefined;
   /**
-   * Whether the repository already failed validation *before* the run.
+   * How this attempt's checks compare with the state it began in.
    *
-   * Without this, a pre-broken build gets blamed on the model.
+   * The structured answer, and the one the rules below prefer. It distinguishes
+   * a failure this attempt introduced from one it inherited, per check, which a
+   * single boolean cannot — a repository can be red beforehand *and* have
+   * something newly broken in it.
+   */
+  readonly attribution?: AttributionReport | undefined;
+  /**
+   * Whether the repository already failed validation *before* the run, stated
+   * by the caller rather than compared.
+   *
+   * Coarse, and kept for callers that know the answer without having observed
+   * it. It **wins over {@link ClassificationEvidence.attribution}**: a caller
+   * who states the truth must not be shadowed by an always-supplied comparison
+   * that established nothing.
+   *
+   * Absent means "not stated", which is not `false`. With neither this nor an
+   * attribution that established anything, the prior state is unknown — and
+   * unknown never reads as healthy.
    */
   readonly repositoryBrokenBeforeRun?: boolean | undefined;
 }

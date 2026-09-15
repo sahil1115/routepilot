@@ -68,6 +68,9 @@ function minimalCore(scripts: Record<string, ScriptedRun> = {}, failingChecks: s
       },
     }),
     clock: steppingClock(),
+    // `failingChecks` describes what the run leaves broken, so the starting
+    // point is healthy. Stated, because an unstated one is now unknown.
+    repositoryBrokenBeforeRun: false,
   });
 
   return { runner, executor, models };

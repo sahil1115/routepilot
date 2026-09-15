@@ -80,6 +80,13 @@ async function run(
     }),
     ...(options.learned === undefined ? {} : { learned: options.learned }),
     clock: steppingClock(),
+    // Every scenario here posits a repository that was fine before the run, so
+    // `failingChecks` means "the checks this run leaves failing". Stated rather
+    // than assumed: without it the baseline would observe the same red checks
+    // beforehand and correctly refuse to blame the model, which is a different
+    // scenario from the one each of these is testing. SCENARIO 4 exercises the
+    // baseline itself, by starting green and breaking it.
+    repositoryBrokenBeforeRun: false,
   });
 
   const result = await runner.run({
@@ -205,9 +212,13 @@ describe('SCENARIO 4 — bad edits, failing tests, MODEL_WEAKNESS, escalation, s
   /** The cheap model breaks the tests; the medium model repairs them. */
   async function escalationRun() {
     const models = new ModelRegistry(LADDER);
-    const commands = new ScriptedCommandRunner(['test']);
+    // Green before anything runs. The scenario is that the cheap model *breaks*
+    // the tests, and a fixture that ships them already failing cannot tell that
+    // apart from a repository that arrived broken -- which is precisely what
+    // the baseline now checks.
+    const commands = new ScriptedCommandRunner([]);
     const executor = new ScriptedExecutor({
-      'acme/fast-1': makesBadEdits(),
+      'acme/fast-1': { ...makesBadEdits(), afterExecute: () => commands.setFailing(['test']) },
       // When the stronger model runs, the tests start passing. This is how the
       // scenario expresses a repair rather than a coincidence.
       'acme/balanced-1': { ...succeeds(), afterExecute: () => commands.setFailing([]) },

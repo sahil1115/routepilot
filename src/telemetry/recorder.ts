@@ -218,7 +218,12 @@ function attemptRecord(
     errorSummary: redactSummary(attempt.failureReason),
     estimatedCost: attempt.estimatedCost,
     cost: attempt.cost,
-    costSource: attempt.usage === null ? 'estimate' : 'reported-usage',
+    costSource:
+      attempt.usage === null
+        ? 'estimate'
+        : attempt.usageComplete === false
+          ? 'partial-usage'
+          : 'reported-usage',
     // Null means the adapter did not report usage. It is never converted to a
     // zero, which would fabricate a free call and corrupt reconciliation.
     inputTokens: attempt.usage?.inputTokens ?? null,
@@ -254,17 +259,29 @@ function outcomeRecord(input: RecordRunInput, at: number): OutcomeRecord {
     userRePrompted: signals?.userRePrompted ?? false,
     userReverted: signals?.userReverted ?? false,
     manualEditRequired: signals?.manualEditRequired ?? false,
-    escalationCount: run.escalations.length,
-    modelsUsed: run.attempts.map((attempt) => attempt.modelId),
+    // The escalations the runner *counted*, not the decisions it recorded.
+    // `run.escalations` holds every decision including `retry`, `stop` and
+    // `ask-user`, so a retried single-model run was stored as an escalated one
+    // and disagreed with the `TaskOutcome` the admission gates actually read.
+    escalationCount: run.attempts.filter((attempt) => attempt.viaEscalation).length,
+    // Distinct, matching `TaskOutcome.modelsUsed`. Undeduped, two attempts on
+    // one model read as two models and looked like an escalation chain.
+    modelsUsed: [...new Set(run.attempts.map((attempt) => attempt.modelId))],
     totalCost: run.totalCost,
     currency: input.run.decision.policy.currency,
     totalLatencyMs: run.attempts.reduce((total, attempt) => total + attempt.durationMs, 0),
     failureType: run.attempts.at(-1)?.failureType ?? null,
     successScore: score?.score ?? null,
     evidence: score?.evidence ?? 0,
-    modelAttributable: run.attempts.some(
-      (attempt) => !attempt.succeeded && attempt.failureType !== null,
-    ),
+    // The scorer's own verdict, not a second opinion derived from the attempts.
+    // Recomputing it here meant an ENVIRONMENT_FAILURE -- which is explicitly
+    // not model-attributable -- was stored as attributable, in the very column
+    // migration 2 indexes "for learning queries".
+    //
+    // Boolean on purpose, and conservative: it answers "may this outcome inform
+    // beliefs about the model", so a run that produced no score at all answers
+    // no. It is never evidence that a failure was *unrelated* to the model.
+    modelAttributable: run.score?.modelAttributable ?? false,
     recordedAt: at,
   };
 }

@@ -17,10 +17,10 @@
  * arrive.
  */
 
-import type { AgentEvent, AgentExecutionRequest } from '../core/types/agent.js';
+import type { AgentEvent, AgentExecutionRequest, TokenUsage } from '../core/types/agent.js';
 import type { ModelSpec } from '../core/types/model.js';
-import type { ExecutorOutcome, ExecutorPort } from '../core/types/run.js';
-import type { AgentRegistry, ExecuteOptions } from './registry.js';
+import type { AggregatedUsage, ExecutorOutcome, ExecutorPort } from '../core/types/run.js';
+import type { AgentRegistry, AttemptRecord, ExecuteOptions } from './registry.js';
 
 /** Options for {@link RegistryExecutor}. */
 export interface RegistryExecutorOptions extends ExecuteOptions {
@@ -65,6 +65,57 @@ export class RegistryExecutor implements ExecutorPort {
       adapterId: outcome.adapterId,
       events,
       adapterAttempts: outcome.attempts.length,
+      // Every execution, not just the one that produced `result`. The registry
+      // re-runs the agent on provider, environment, tool and flaky failures,
+      // and each of those spent real tokens; forwarding only the last made a
+      // retried attempt look as cheap as a first-time success.
+      //
+      // `result.changedFiles` is deliberately *not* unioned across executions.
+      // It is the adapter's own account of where the workspace ended up, and a
+      // union would assert files a later execution may have reverted. The
+      // limitation is that an abandoned execution's edits go unnamed here --
+      // validation still runs against the real workspace, so damage is
+      // detected either way; only the attribution of *which* files is narrower.
+      usage: aggregateUsage(outcome.attempts),
     };
   }
+}
+
+/**
+ * Sum what was reported, and say how much of it was.
+ *
+ * An execution that reported no usage contributes nothing and is *not* treated
+ * as zero tokens -- that would price a real call as free. The counts let a
+ * caller tell a complete measurement from a floor.
+ */
+function aggregateUsage(attempts: readonly AttemptRecord[]): AggregatedUsage {
+  let reported = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedInputTokens: number | undefined;
+
+  for (const attempt of attempts) {
+    const usage = attempt.result.usage;
+    if (usage === undefined) continue;
+
+    reported += 1;
+    inputTokens += usage.inputTokens;
+    outputTokens += usage.outputTokens;
+    // Kept only when something actually reported it, so an absent figure stays
+    // absent rather than becoming a reported zero.
+    if (usage.cachedInputTokens !== undefined) {
+      cachedInputTokens = (cachedInputTokens ?? 0) + usage.cachedInputTokens;
+    }
+  }
+
+  const totals: TokenUsage | null =
+    reported === 0
+      ? null
+      : {
+          inputTokens,
+          outputTokens,
+          ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+        };
+
+  return { totals, executions: attempts.length, reported };
 }

@@ -24,8 +24,8 @@
  * scripted clock produces identical results.
  */
 
-import type { AgentEvent, AgentExecutionRequest } from '../types/agent.js';
-import type { ExecutionSignals, ValidationReport } from '../types/execution.js';
+import type { AgentEvent, AgentExecutionRequest, TokenUsage } from '../types/agent.js';
+import type { BaselineMode, ExecutionSignals, ValidationReport } from '../types/execution.js';
 import type { FailureType } from '../types/failure.js';
 import type { ModelSpec } from '../types/model.js';
 import type { ContextHandoff, ExecutionAttempt } from '../types/escalation.js';
@@ -53,7 +53,21 @@ import type { EscalationLimits } from '../types/escalation.js';
 import { OutcomeRecorder, emptyOutcome } from '../outcome/outcome-recorder.js';
 import { observationFromOutcome } from '../learning/success-model.js';
 import { priceModelTokens } from '../pricing.js';
-import { verificationVerdict } from '../execution/validation.js';
+import { checkVerdict, verificationVerdict } from '../execution/validation.js';
+import { usageIsComplete } from '../types/run.js';
+import { compareValidation } from '../execution/attribution.js';
+
+/**
+ * Changed files assumed when planning the baseline.
+ *
+ * The real count is only known after the agent has run, and the baseline must
+ * be observed before that. One is the conservative assumption: it plans as if
+ * the agent will touch something, which is what every plan except the
+ * changed-nothing case does anyway. Planning for zero would skip the baseline
+ * for the non-code task types and leave exactly the runs that later turn out to
+ * have edited files with nothing to compare against.
+ */
+const BASELINE_ASSUMED_CHANGES = 1;
 
 /** Everything the runner needs wired in. */
 export interface TaskRunnerOptions {
@@ -74,9 +88,23 @@ export interface TaskRunnerOptions {
   readonly limits?: EscalationLimits | undefined;
   readonly clock?: Clock | undefined;
   /**
-   * Whether the repository already failed validation before the run.
+   * Whether to observe the workspace's state before the agent runs.
    *
-   * Without it a pre-broken build gets blamed on the model.
+   * Defaults to `observe`. A runner that validates after a run but never
+   * before it cannot tell a failure the model caused from one that was already
+   * there — and defaulting to `skip` would mean the only callers protected from
+   * that are the ones who thought to ask, which is how this went unnoticed for
+   * seven phases.
+   */
+  readonly baseline?: BaselineMode | undefined;
+  /**
+   * Whether the repository already failed validation before the run, stated by
+   * the caller rather than observed.
+   *
+   * An override for a caller that already knows — it wins over the observed
+   * baseline. Absent means "not stated", which is **not** the same as `false`:
+   * with no observation and no override the baseline stays unknown, and an
+   * unknown baseline must never read as a healthy one.
    */
   readonly repositoryBrokenBeforeRun?: boolean | undefined;
 }
@@ -90,7 +118,9 @@ export class TaskRunner {
   readonly #learned: LearnedSuccessModel | undefined;
   readonly #limits: EscalationLimits;
   readonly #clock: Clock;
-  readonly #repositoryBroken: boolean;
+  readonly #baselineMode: BaselineMode;
+  /** Stated by the caller. `undefined` means "not stated", never "healthy". */
+  readonly #repositoryBrokenOverride: boolean | undefined;
 
   readonly #classifier = new FailureClassifier();
   readonly #struggle = new StruggleMonitor();
@@ -105,7 +135,11 @@ export class TaskRunner {
     this.#learned = options.learned;
     this.#limits = options.limits ?? DEFAULT_ESCALATION_LIMITS;
     this.#clock = options.clock ?? systemClock;
-    this.#repositoryBroken = options.repositoryBrokenBeforeRun ?? false;
+    this.#baselineMode = options.baseline ?? 'observe';
+    // Deliberately not `?? false`. That literal was the whole defect: it made
+    // "nobody looked" indistinguishable from "it was proven healthy", and every
+    // production run took the second reading.
+    this.#repositoryBrokenOverride = options.repositoryBrokenBeforeRun;
   }
 
   /** Run one task. Never throws for a routine outcome. */
@@ -166,6 +200,12 @@ export class TaskRunner {
     const escalations: RunEscalation[] = [];
     const startedAt = this.#clock.now();
 
+    // Before anything executes, and once for the whole task. A baseline cannot
+    // be recovered after the agent has edited the workspace, and re-observing it
+    // between attempts would measure the previous attempt's damage rather than
+    // the state the task started from.
+    const baseline = await this.#observeBaseline(request);
+
     let modelId: string | null = firstModelId;
     let handoff: ContextHandoff | null = null;
     let viaEscalation = false;
@@ -174,6 +214,14 @@ export class TaskRunner {
     // Reporting a run whose tests demonstrably failed as "not evaluated" would
     // be the same absent-is-not-zero mistake in reverse: the evidence exists.
     let lastValidation: ValidationReport | undefined;
+    // The state the *next* attempt begins in, which is not the same thing.
+    //
+    // `lastValidation` deliberately keeps an older report when an attempt
+    // produces none, so a failed run still reports what was checked. Reusing it
+    // as a baseline would silently compare an attempt against a state two
+    // attempts old, which is exactly the false attribution this all exists to
+    // stop. Tracked separately, and allowed to become unknown.
+    let priorObservation: ValidationReport | undefined = baseline;
 
     while (modelId !== null) {
       const model = this.#models.get(modelId);
@@ -184,10 +232,31 @@ export class TaskRunner {
         });
       }
 
-      const attempt = await this.#attempt(request, model, handoff, viaEscalation, attempts.length);
+      const attempt = await this.#attempt(
+        request,
+        model,
+        handoff,
+        viaEscalation,
+        attempts.length,
+        baseline,
+        priorObservation,
+      );
       attempts.push(attempt.record);
       totalCost += attempt.record.cost;
       lastValidation = attempt.validation ?? lastValidation;
+
+      if (attempt.validation !== undefined) {
+        priorObservation = attempt.validation;
+      } else if (attempt.record.changedFiles.length > 0) {
+        // It touched files and nothing checked them. The workspace has moved
+        // and nobody knows where, so the next attempt has no baseline rather
+        // than a stale one.
+        priorObservation = undefined;
+      }
+      // Otherwise nothing was changed and nothing was run -- a provider outage
+      // before execution, say -- so the last real observation still stands.
+      // Dropping it there would blind every later attempt to its own damage
+      // because an earlier one never reached the workspace.
 
       if (attempt.record.failureType === null) {
         // "Nothing failed" and "something passed" are different claims, and
@@ -309,6 +378,8 @@ export class TaskRunner {
     handoff: ContextHandoff | null,
     viaEscalation: boolean,
     index: number,
+    taskBaseline: ValidationReport | undefined,
+    priorObservation: ValidationReport | undefined,
   ): Promise<{
     record: RunAttempt;
     classification: ReturnType<FailureClassifier['classify']>;
@@ -353,6 +424,14 @@ export class TaskRunner {
     const completed = outcome.result.status === 'completed' && (validation?.passed ?? true);
     const succeeded = completed && verificationVerdict(validation) === 'verified';
 
+    // Two comparisons, because they answer two questions and can disagree.
+    // Against the state the task began in: the net effect a user asks about.
+    // Against the state *this attempt* began in: what this attempt is
+    // answerable for. In an escalation chain where one attempt repairs a check
+    // and the next re-breaks it, only the second sees the regression.
+    const taskAttribution = compareValidation(taskBaseline, validation);
+    const attemptAttribution = compareValidation(priorObservation, validation);
+
     const classification = this.#classifier.classify({
       signals,
       ...(outcome.result.failureType === undefined
@@ -364,14 +443,29 @@ export class TaskRunner {
       ...(validation === undefined ? {} : { validation }),
       changedFiles: outcome.result.changedFiles,
       taskAmbiguity: request.features.task.ambiguity,
-      repositoryBrokenBeforeRun: this.#repositoryBroken,
+      // The structured comparison, per check. Blame is about what *this*
+      // attempt did, so it is the attempt-level one -- against the state this
+      // attempt began in, not the state the task began in.
+      attribution: attemptAttribution,
+      // Passed only when a caller actually stated it, and it outranks the
+      // comparison there. Omitted otherwise, so the classifier is never handed
+      // a value it would read as "proven healthy" when nobody looked.
+      ...(this.#repositoryBrokenOverride === undefined
+        ? {}
+        : { repositoryBrokenBeforeRun: this.#repositoryBrokenOverride }),
     });
 
     const durationMs = this.#clock.now() - startedAt;
     const struggle = this.#struggle.assess(signals);
 
     const estimatedCost = this.#estimate(model, request);
-    const usage = outcome.result.usage ?? null;
+    // Across every execution the adapter made, not just the last. A retried
+    // attempt spends tokens on each run, and pricing only the final result
+    // billed a retry as though it had been a first-time success.
+    const aggregate = outcome.usage;
+    const usage = aggregate?.totals ?? outcome.result.usage ?? null;
+    const usageComplete =
+      usage === null ? null : aggregate === undefined ? true : usageIsComplete(aggregate);
 
     return {
       record: {
@@ -382,8 +476,11 @@ export class TaskRunner {
         failureType: completed ? null : classification.failureType,
         failureReason: completed ? null : classification.reason,
         estimatedCost,
-        cost: this.#cost(model, outcome, request),
+        cost: this.#cost(model, usage, request),
+        attemptAttribution,
+        taskAttribution,
         usage,
+        usageComplete,
         durationMs,
         changedFiles: outcome.result.changedFiles,
         failedChecks: failedChecks(validation),
@@ -399,6 +496,48 @@ export class TaskRunner {
       struggle,
       validation,
     };
+  }
+
+  /**
+   * What the workspace looked like before the agent touched it.
+   *
+   * Reuses the same {@link ValidationEngine} the run is judged by, so the
+   * before and after verdicts come from the identical commands — a baseline
+   * produced by a second, parallel mechanism would not be comparable, which is
+   * the only thing it exists to be.
+   *
+   * **Acceptance criteria are deliberately excluded.** A criterion describes
+   * the task being asked for, so it is *expected* to fail beforehand: "fix the
+   * login bug" ships a check that proves the bug. Comparing it against a
+   * baseline would turn the very evidence of success into a regression.
+   *
+   * Returns `undefined` when nothing was established, and the caller must read
+   * that as unknown rather than healthy.
+   */
+  async #observeBaseline(request: RunRequest): Promise<ValidationReport | undefined> {
+    if (this.#baselineMode === 'skip' || this.#validation === undefined) return undefined;
+    // A caller that already knows is not made to pay for measuring it again.
+    // The override wins either way, so observing here would spend a full pass
+    // of the repository's checks on an answer that would then be discarded.
+    if (this.#repositoryBrokenOverride !== undefined) return undefined;
+
+    const planned = this.#validation.planFor(
+      request.features.task.taskType,
+      request.features.task.scope,
+      BASELINE_ASSUMED_CHANGES,
+    );
+    const checks = planned.checks.filter((check) => check !== 'acceptance');
+    if (checks.length === 0) return undefined;
+
+    return this.#validation.run(
+      {
+        checks,
+        rationale:
+          'observed before execution, so a check that was already failing is not ' +
+          'blamed on the model',
+      },
+      request.workspaceRoot,
+    );
   }
 
   /** Run post-execution validation, when an engine is configured. */
@@ -447,13 +586,8 @@ export class TaskRunner {
    * router expected to spend and an actual is what was spent, and only the
    * second belongs in a total shown to a user.
    */
-  #cost(
-    model: ModelSpec,
-    outcome: Awaited<ReturnType<ExecutorPort['execute']>>,
-    request: RunRequest,
-  ): number {
-    const usage = outcome.result.usage;
-    if (usage !== undefined) {
+  #cost(model: ModelSpec, usage: TokenUsage | null, request: RunRequest): number {
+    if (usage !== null) {
       return priceModelTokens(model, {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
@@ -539,6 +673,9 @@ export class TaskRunner {
       totalCost: 0,
       // Nothing ran, so nothing was evaluated. `null`, not a zero score.
       score: null,
+      // Nothing executed, so there is nothing to attribute. Null rather than an
+      // empty report, which would read as "compared, and found nothing wrong".
+      taskAttribution: null,
       question: outcome === 'needs-clarification' ? reason : null,
       reason,
     };
@@ -575,6 +712,10 @@ export class TaskRunner {
       finalModelId: last?.modelId ?? null,
       totalCost,
       score,
+      // The last attempt's view of the whole task: every attempt compares
+      // against the same task baseline, so the latest one carries the net
+      // effect. Per-attempt blame stays on the attempts themselves.
+      taskAttribution: last?.taskAttribution ?? null,
       signals: taskOutcome,
       question: end.question ?? null,
       reason: end.reason,
@@ -682,15 +823,15 @@ function checkResults(validation: ValidationReport | undefined): {
   tests: boolean | null;
   acceptance: boolean | null;
 } {
-  const find = (check: string): boolean | null =>
-    validation?.results.find((result) => result.check === check)?.passed ?? null;
-
   return {
-    syntax: find('syntax'),
-    lint: find('lint'),
-    build: find('build'),
-    tests: find('tests'),
-    acceptance: acceptanceResult(validation),
+    syntax: checkVerdict(validation, 'syntax'),
+    lint: checkVerdict(validation, 'lint'),
+    build: checkVerdict(validation, 'build'),
+    tests: checkVerdict(validation, 'tests'),
+    // Every configured acceptance command must pass; any failure is decisive.
+    // That is `checkVerdict`'s rule, which is why it is shared rather than
+    // restated here.
+    acceptance: checkVerdict(validation, 'acceptance'),
   };
 }
 
@@ -721,11 +862,3 @@ function toExecutionAttempt(attempt: RunAttempt): ExecutionAttempt {
 
 /** Re-exported so callers need one import for the run types. */
 export type { FailureType };
-
-/** All configured acceptance commands must pass; any failure is decisive. */
-function acceptanceResult(validation: ValidationReport | undefined): boolean | null {
-  const results = validation?.results.filter((result) => result.check === 'acceptance') ?? [];
-  if (results.some((result) => result.passed === false)) return false;
-  if (results.length === 0 || results.some((result) => result.passed === null)) return null;
-  return true;
-}

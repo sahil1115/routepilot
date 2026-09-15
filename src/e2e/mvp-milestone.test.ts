@@ -215,14 +215,23 @@ async function escalatingRun() {
     await import('../test-support/e2e-fixtures.js');
 
   const models = new ModelRegistry(LADDER);
-  const executor = new ScriptedExecutor({ [LADDER[0]!.id]: makesBadEdits() });
+  // Green before the run, broken by it. The milestone is that RoutePilot
+  // detects damage the model did -- which requires knowing the repository was
+  // sound to begin with, not merely that it is broken now.
+  const commands = new ScriptedCommandRunner([]);
+  const executor = new ScriptedExecutor({
+    [LADDER[0]!.id]: {
+      ...makesBadEdits(),
+      afterExecute: () => commands.setFailing(['npm run test']),
+    },
+  });
 
   const runner = new TaskRunner({
     models,
     router: new RoutingEngine(models),
     executor,
     validation: new ValidationEngine({
-      runner: new ScriptedCommandRunner(['npm run test']),
+      runner: commands,
       commands: { tests: { command: 'npm', args: ['run', 'test'] } },
     }),
     clock: steppingClock(),
