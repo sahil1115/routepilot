@@ -21,10 +21,10 @@ what it expects to cost.
 > - **The direct HTTP adapter is verified too**, on 2026-09-06 against the
 >   Anthropic Messages API: 4/4, including a real streamed request reporting
 >   token usage. See [docs/DIRECT_PROVIDER.md](docs/DIRECT_PROVIDER.md).
-> - **The whole loop works end to end** (2026-09-09). A real agent fixed a
->   fixture, RoutePilot ran the workspace's own tests, and the run reported
->   `succeeded` with the outcome recorded and learned from — routing, execution,
->   validation, telemetry and learning in one pass. See
+> - **The whole loop works end to end** (latest run 2026-09-15, 10/10 checks).
+>   A real agent fixed a fixture, RoutePilot ran the workspace's own tests, and
+>   the run reported `succeeded` with the outcome recorded and learned from —
+>   routing, execution, validation, telemetry and learning in one pass. See
 >   [docs/RUN_LOOP.md](docs/RUN_LOOP.md).
 > - **Spend is measured, not only estimated.** Where an adapter reports token
 >   usage, each attempt records what was projected and what it actually cost,
@@ -38,16 +38,28 @@ what it expects to cost.
 >   only trains the router if a build or a test suite actually returned a
 >   verdict. A passing typecheck is not evidence a task was done, so it earns
 >   the model nothing — the run output says so in as many words.
+> - **It will not blame a model for a failure it inherited.** Before the agent
+>   runs, RoutePilot runs the workspace's own checks, then compares each one
+>   afterwards. Against a real agent on 2026-09-15, a repository that arrived
+>   with a failing test had that failure recorded as pre-existing — not blamed
+>   on the model, no escalation bought over it, nothing learned from it. A
+>   bug-fix acceptance criterion that failed before and passed after was
+>   recognised as the task being done.
+> - **Escalation has fired with a real escalated attempt** (2026-09-16). A
+>   first failure injected by `--force-escalation` escalated vertically from
+>   Haiku to Sonnet; the real Sonnet attempt fixed the task and passed
+>   validation, and the two-model outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1517 tests across 74 files**, and `npm run gate` maps every quality-gate
+> - **1631 tests across 83 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**
 >
-> - **Escalation between models has not yet run for real.** The machinery is
->   built and covered by tests; no real task has produced one. This is the
->   largest remaining gap.
+> - **No real model has yet failed and been escalated away from.** Escalation
+>   has only fired from a synthetic first failure. A cheap model genuinely
+>   failing a task and a stronger one recovering it is still unobserved, and is
+>   the largest remaining gap.
 > - **Claude Code needs a permission mode to write.** With none set it scores
 >   2/4, because print mode cannot prompt and every edit is declined. Set
 >   `agents."claude-code".permissionMode` to `acceptEdits`. RoutePilot passes no
@@ -196,21 +208,22 @@ Requires Node ≥ 20.11.
 
 ## What is built
 
-| capability                                                                                  | state                                   |
-| ------------------------------------------------------------------------------------------- | --------------------------------------- |
-| Task classification and progressive repository analysis                                     | working                                 |
-| Expected-cost routing with hard constraints and budgets                                     | working                                 |
-| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `calibration`, `shadow` | working                                 |
-| Failure taxonomy, execution monitor, validation engine                                      | working                                 |
-| Escalation graph with compact handoffs                                                      | working                                 |
-| Outcome model and local SQLite telemetry                                                    | working                                 |
-| Learning P(success), with calibration safeguards                                            | working, **off by default**             |
-| Predictions scored against outcomes for calibration                                         | working, **inert until learning is on** |
-| Shadow policies and a contextual bandit                                                     | working, **off by default**             |
-| Task runner joining the whole pipeline                                                      | working, driven by `routepilot run`     |
-| VS Code extension                                                                           | **verified in real VS Code 1.136**      |
-| Agent adapters: Claude Code, Cursor                                                         | **verified against the real tool**      |
-| Agent adapters: direct HTTP                                                                 | **verified against the real API**       |
+| capability                                                                                  | state                                       |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Task classification and progressive repository analysis                                     | working                                     |
+| Expected-cost routing with hard constraints and budgets                                     | working                                     |
+| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `calibration`, `shadow` | working                                     |
+| Failure taxonomy, execution monitor, validation engine                                      | working                                     |
+| Escalation graph with compact handoffs                                                      | working, **fired from a synthetic failure** |
+| Baseline attribution: inherited failures versus ones a run introduced                       | **verified against a real agent**           |
+| Outcome model and local SQLite telemetry                                                    | working                                     |
+| Learning P(success), with calibration safeguards                                            | working, **off by default**                 |
+| Predictions scored against outcomes for calibration                                         | working, **inert until learning is on**     |
+| Shadow policies and a contextual bandit                                                     | working, **off by default**                 |
+| Task runner joining the whole pipeline                                                      | working, driven by `routepilot run`         |
+| VS Code extension                                                                           | **verified in real VS Code 1.136**          |
+| Agent adapters: Claude Code, Cursor                                                         | **verified against the real tool**          |
+| Agent adapters: direct HTTP                                                                 | **verified against the real API**           |
 
 ---
 
@@ -218,25 +231,29 @@ Requires Node ≥ 20.11.
 
 The ones that would matter most if you were considering using this:
 
-1. **Escalation between models has never happened for real.** This is now the
-   largest remaining gap. It is a `TaskRunner` decision across two attempts, and
-   no real run has produced one — the fixture ships a failing test, so it cannot
-   trigger the one classification that escalates. Cursor also reports no token
-   usage, so its costs are estimates rather than measurements.
-2. **The loop is verified on Windows, through Claude Code, three times.** Six
-   checks passed end to end on 2026-09-08, six again on 2026-09-09, and seven on
-   2026-09-09 after prediction recording was added — see
-   [docs/RUN_LOOP.md](docs/RUN_LOOP.md). Budget enforcement across real
-   attempts, retry and provider fallback against a real agent, and any other
-   platform remain unconfirmed.
+1. **Escalation has never been triggered by a real model failing.** It has
+   fired once, on 2026-09-16, from a first failure injected by
+   `--force-escalation`: the decision, the vertical target, the handoff and a
+   real Sonnet attempt all worked, and the escalated run taught the router
+   nothing, as it should. What remains unobserved is a cheap model genuinely
+   failing a task and a stronger one recovering it. This is the largest
+   remaining gap. Cursor also reports no token usage, so its costs are
+   estimates rather than measurements.
+2. **The loop is verified on Windows, through Claude Code.** The latest run, on
+   2026-09-15, passed all ten checks, including three baseline-attribution
+   scenarios — see [docs/RUN_LOOP.md](docs/RUN_LOOP.md). Budget enforcement
+   across real attempts, retry and provider fallback against a real agent, and
+   any other platform remain unconfirmed.
 3. **The direct provider is verified for one provider and one shape.** Anthropic
    only, and a few tokens of plain text — no tool use, no structured output, no
    long or interrupted streams. Every other provider needs its own
    `ProviderProtocol`, and none ships.
 4. **`session`, `daily` and `monthly` budgets are not enforced.** Only `request`
    is applied.
-5. **Learning is inert in practice.** It needs 200 recorded outcomes per model,
-   and nothing records outcomes without a run command.
+5. **Learning is inert in practice.** `run --execute` records outcomes and
+   trains the router when `learning.enabled` is set, but a learned estimate is
+   only used after 200 recorded outcomes per model, and no installation is
+   known to have reached that.
 6. **Prices and priors in the example config are typed by a human**, unverified
    against any provider, and wrong ones produce confidently wrong routing.
 7. **Costs are measured only where an adapter reports usage.** Claude Code and
@@ -257,6 +274,13 @@ The ones that would matter most if you were considering using this:
    [SECURITY.md](docs/SECURITY.md#process-execution) before using them in a
    repository you did not write. See
    [CONFIGURATION.md](docs/CONFIGURATION.md#acceptance--proving-the-task-was-actually-done).
+10. **Baseline attribution works per check command, not per test case.**
+    RoutePilot sees `npm test` failing before and after, never which assertion
+    inside it failed. Its regression scenario was verified with a _planted_
+    regression, so a model naturally breaking something has not been observed.
+    The baseline also runs your checks a second time, with whatever side effects
+    they have — see
+    [SECURITY.md](docs/SECURITY.md#baseline-validation-runs-your-commands-a-second-time).
 
 ---
 

@@ -3,10 +3,12 @@
 What `routepilot run --execute` actually does, and what has been observed doing
 it.
 
-**Status: verified** on 2026-09-09 against Claude Code 2.1.72, driving a real
-agent through the production path end to end. First verified 2026-09-08; re-run
-after Phase 27 changed what an outcome may claim, and again after Phase 28 added
-prediction recording.
+**Status: verified** on 2026-09-15 against Claude Code 2.1.72, driving a real
+agent through the production path end to end — ten checks, including three for
+baseline attribution. First verified 2026-09-08; re-run after Phase 27 changed
+what an outcome may claim, after Phase 28 added prediction recording, and after
+baseline attribution. Escalation was separately observed firing on 2026-09-16;
+see [below](#escalation).
 
 ---
 
@@ -59,18 +61,23 @@ already uses for the same reason.
 
 ## What was verified
 
-Seven checks against `https://api.anthropic.com` via Claude Code, on Windows with
-Node 22.18.0, using `claude-haiku-4-5` and `--permission-mode acceptEdits`:
+Ten checks against `https://api.anthropic.com` via Claude Code, on Windows with
+Node 22.18.0, using the `haiku` model alias and `--permission-mode acceptEdits`.
+The first seven were verified from 2026-09-08 onwards; the last three were added
+with baseline attribution and first passed on 2026-09-15:
 
-| check                                         | what it proves                                                                       |
-| --------------------------------------------- | ------------------------------------------------------------------------------------ |
-| plans without touching the workspace          | the safe default holds through the real path                                         |
-| the full loop succeeds against a real agent   | routing → executor → adapter → real edits → real validation → `succeeded`            |
-| the outcome was earned by a check that ran    | `succeeded` came from a verdict, not the agent's word, and no criterion was invented |
-| the run reached the telemetry database        | a real run is recorded                                                               |
-| the outcome became a learned observation      | the last link in the record-then-learn loop                                          |
-| the prediction was scored against the outcome | a calibration row reaches SQLite; every run before 2026-09-09 recorded none          |
-| reports `unverified` when nothing can check   | the honesty path, against a real agent                                               |
+| check                                                         | what it proves                                                                                    |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| plans without touching the workspace                          | the safe default holds through the real path                                                      |
+| the full loop succeeds against a real agent                   | routing → executor → adapter → real edits → real validation → `succeeded`                         |
+| the outcome was earned by a check that ran                    | `succeeded` came from a verdict, not the agent's word, and no criterion was invented              |
+| the run reached the telemetry database                        | a real run is recorded                                                                            |
+| the outcome became a learned observation                      | the last link in the record-then-learn loop                                                       |
+| the prediction was scored against the outcome                 | a calibration row reaches SQLite; every run before 2026-09-09 recorded none                       |
+| reports `unverified` when nothing can check                   | the honesty path, against a real agent                                                            |
+| does not blame the model for a failure that pre-dates the run | an inherited red check is `preexisting-failure`: not blamed, not escalated over, not learned from |
+| attributes a newly broken check to the attempt                | a check green before and red after is `new-failure` — **planted**, see below                      |
+| recognises a bug fix through an acceptance criterion          | a criterion failing before and passing after is the task done, never a regression                 |
 
 Every assertion observes the filesystem or the SQLite database. Recorded in
 `.routepilot/run-loop-verification.json`, written by the script.
@@ -92,6 +99,58 @@ That `source=prior` is the honest caveat: the safeguard scores only `learned`
 predictions, so a default install with learning off records rows the gate
 ignores by design. Calibration is now waiting on data rather than structurally
 impossible, which is not the same as saying it fires.
+
+The last three checks are baseline attribution. On 2026-09-15 they reported:
+
+```
+tests false -> false = preexisting-failure; blamed=false; escalated=false; learning=no-score
+syntax true -> false = new-failure
+criterion failed before, passed after; taskCriteriaMet=true; comparison=not-comparable
+```
+
+Two caveats belong next to that. The regression check is **planted** — a check
+pinned to the file's contents, so any edit trips it. It proves the before/after
+comparison is wired through the production path and says nothing about a model
+naturally breaking things. And attribution is per check _command_: RoutePilot
+saw one `npm test` red before and after, not which assertion inside it failed.
+
+Getting there took two runs that found three defects no unit test could reach.
+The harness printed `?` for every failure because it read `attempt.result`, a
+field on `ExecutorOutcome` that never existed on `RunAttempt`. Once that was
+fixed, the next run named the real cause: the harness asked for the model
+`haiku-4-5`, which the Claude Code CLI rejects outright. And RoutePilot had
+classified that refusal as `UNKNOWN` and retried it, while the adapter had said
+exactly what was wrong. It is now `PROVIDER_FAILURE`.
+
+## Escalation
+
+Observed firing on 2026-09-16, from a first failure injected by
+`--force-escalation model-weakness`, in a throwaway workspace with Haiku and
+Sonnet configured:
+
+```
+#  model                result  failure         cost
+1  anthropic/haiku-4-5  failed  MODEL_WEAKNESS  0.0000 USD
+2  anthropic/sonnet-5   ok                      0.0083 USD
+
+anthropic/haiku-4-5 -> anthropic/sonnet-5   escalate-vertical
+
+status:       succeeded
+attribution:  this run fixed tests
+learning:     nothing — more than one model worked on it, so credit cannot be assigned
+```
+
+This proves the escalation decision, vertical target selection, the budget
+projection, the handoff, and a real second model executing and passing
+validation. It also shows the escalated outcome correctly teaching the router
+nothing.
+
+It does **not** prove that a real model fails a task on its own and a stronger
+one recovers it. The first attempt never called a model — the harness injects
+three failed tool calls, so the classifier earns `MODEL_WEAKNESS` from evidence
+rather than being told it. Nor does it show the handoff helped; a one-line bug
+is fixable without reading a briefing. Telemetry is disabled for
+`--force-escalation` runs by design, so nothing reached the store.
 
 ### Limitations: what was not verified
 

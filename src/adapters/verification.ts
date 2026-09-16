@@ -342,11 +342,14 @@ export const LOOP_VERIFICATION: LoopVerification = {
       'a shell. Every check reported "not run", so every `run --execute` reported ' +
       '`unverified` regardless of what the agent did. Fixed by ' +
       '`src/infra/npm-command.ts`; the first end-to-end run is what surfaced it.',
-    'ESCALATION HAS STILL NEVER HAPPENED FOR REAL, and remains the largest gap. ' +
-      'Every scenario above either succeeds on the first attempt or reaches a verdict ' +
-      'that deliberately declines to escalate, which is the behaviour under test. ' +
-      'Closing this needs a model that reliably fails a task a stronger one then ' +
-      'completes, which is not deterministic and has not been manufactured.',
+    'ESCALATION HAS NEVER BEEN TRIGGERED BY A REAL MODEL FAILING, and remains the ' +
+      'largest gap. It was observed firing on 2026-09-16 from a first failure injected ' +
+      'by `--force-escalation model-weakness`: Haiku to Sonnet, escalate-vertical, the ' +
+      'real Sonnet attempt succeeded, and the two-model outcome trained nothing. That ' +
+      'proves the decision, target selection, handoff and a real escalated attempt. ' +
+      'It does not prove a cheap model genuinely failing and a stronger one recovering, ' +
+      'which needs a task one reliably fails and the other completes -- not ' +
+      'deterministic, and not manufactured. See docs/RUN_LOOP.md.',
     'NOT CONFIRMED: budget enforcement across real attempts, retry and provider ' +
       'fallback against a real agent, and the loop on any platform other than ' +
       'Windows.',
