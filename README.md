@@ -57,19 +57,24 @@ what it expects to cost.
 > **Still in progress**
 >
 > - **No real model has yet failed and been escalated away from.** Escalation
->   has only fired from a synthetic first failure. A cheap model genuinely
->   failing a task and a stronger one recovering it is still unobserved, and is
->   the largest remaining gap.
+>   has only fired from a synthetic first failure. An attempt to provoke a real
+>   one — a semver ordering task with a strict acceptance check — did not: Haiku
+>   solved it all five times it ran, and the sixth run went to Sonnet, which
+>   solved it too. A cheap model genuinely failing and a
+>   stronger one recovering is still unobserved, and is the largest remaining
+>   gap.
 > - **Claude Code needs a permission mode to write.** With none set it scores
 >   2/4, because print mode cannot prompt and every edit is declined. Set
 >   `agents."claude-code".permissionMode` to `acceptEdits`. RoutePilot passes no
 >   mode by default and will not widen your permissions for you.
 > - **One provider protocol ships.** The direct adapter is proven against
 >   Anthropic; every other provider needs its own.
-> - **Cost correction is proven on six runs, not in production use**, and it
->   currently measures token-estimate error rather than a stale price — both
->   sides of the ratio use the same configured price table, so the price
->   cancels out.
+> - **Cost correction has changed a real route, but on an uneven comparison.**
+>   On 2026-09-16 one model was corrected from five measured runs while its
+>   competitor stayed uncorrected on one, and routing switched between them. The
+>   switch was right; the comparison behind it was not like with like, and
+>   `route --explain` now says when that happens. It measures token-estimate
+>   error, not a stale price.
 >
 > Every one of those is stated wherever it matters, not only here. See
 > [Limitations](#limitations).
@@ -259,12 +264,17 @@ The ones that would matter most if you were considering using this:
 7. **Costs are measured only where an adapter reports usage.** Claude Code and
    the direct provider do; Cursor reports none, so its figures stay estimates.
    Every latency figure is still an estimate.
-8. **Cost correction is proven on six real runs, not in production use.** On
-   2026-09-09 six `run --execute` passes against Claude Code accumulated
-   measured usage; the sixth was corrected to 0.79x and its projection moved.
-   Real usage ran at 0.68x the configured price, and the bound sat above that
-   mean — conservative, as designed. Six runs on one model is evidence that the
-   mechanism works, not that any particular price table is right.
+8. **Cost projections can be wrong by up to 4x, differently per model, and
+   correction compares unevenly.** On 2026-09-16 the same task was projected
+   **4.03x** too cheap for Haiku and **1.39x** too cheap for Sonnet; Haiku wrote
+   about 2.8x the output tokens. Correction is per model and needs five measured
+   runs, so after five Haiku runs its price was corrected (capped at 3x, still
+   below its real cost) while Sonnet's was not, and routing switched to Sonnet.
+   That was the cheaper choice — $0.0182 against $0.0263 — on one Sonnet run and
+   one task. `route --explain` flags an uneven comparison but does not correct
+   for it: averaging the other models' error would have picked the dearer model
+   on this data. Earlier, on 2026-09-09, six runs came in at 0.68x. See
+   [CONFIGURATION.md](docs/CONFIGURATION.md#a-correction-can-change-the-route-while-a-competitor-is-unmeasured).
 9. **Semantic verification depends on user-supplied criteria.** Configure
    `routing.acceptance` to run task-specific acceptance commands. All must pass;
    skipped acceptance checks keep the run unverified. Without such commands,

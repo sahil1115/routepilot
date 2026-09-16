@@ -455,6 +455,14 @@ export class RoutingEngine {
       features,
     );
 
+    // Whether measured spend moved any price in this decision. When it did, the
+    // candidates it did *not* move matter as much as the ones it did: their
+    // estimates are still the raw configured projection, and comparing a
+    // corrected price against an uncorrected one is not like with like. That
+    // was observed on a real task -- one model corrected from five runs at 4x,
+    // its competitor uncorrected on one -- and the route changed on it.
+    const anyCorrected = [...costs.values()].some((entry) => entry.correction.applied);
+
     const evaluations = estimates.map(({ model, estimate, learned }) => {
       const costed = costs.get(model.id);
       const probability = learned.probability;
@@ -483,9 +491,13 @@ export class RoutingEngine {
         modelId: model.id,
         tier: model.tier,
         ...(model.fleetTier === undefined ? {} : { fleetTier: model.fleetTier }),
-        // Only when it moved something. An unapplied correction on every
-        // candidate would be noise in every explanation.
-        ...(costed?.correction?.applied === true ? { costCorrection: costed.correction } : {}),
+        // When it moved something -- or when it moved something *else*, so the
+        // decision can show which prices were compared uncorrected. An
+        // unapplied correction on every candidate of an uncorrected decision
+        // would still be noise, and stays absent.
+        ...(costed !== undefined && (costed.correction.applied || anyCorrected)
+          ? { costCorrection: costed.correction }
+          : {}),
         successProbability: probability,
         staticSuccessProbability: learned.staticProbability,
         observations: learned.observations,

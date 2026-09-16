@@ -264,6 +264,68 @@ describe('a corrected price is auditable', () => {
     expect(decision.explanation.join(' ')).toContain('price corrected 2.00x');
   });
 
+  describe('when only some prices were corrected', () => {
+    // Observed on a real task on 2026-09-16: one model corrected from five
+    // measured runs at 4x, its competitor uncorrected on a single run, and the
+    // route changed on it. The decision happened to be right; the comparison
+    // was still uneven, and nothing in the output said so.
+    const route = (reconciliations: readonly CostReconciliation[]) =>
+      new RoutingEngine(
+        new ModelRegistry([cheapModel(), mediumModel()]),
+        new LearnedSuccessModel(),
+        EXPLORATION_DISABLED,
+        new CostCalibration(reconciliations, DEFAULT_COST_CALIBRATION),
+      ).route({ features: featuresFor('add a small feature'), policy: policy() });
+
+    const uneven = () =>
+      route([
+        measured({ modelId: cheapModel().id, meanRatio: 2, measuredAttempts: 10 }),
+        measured({ modelId: mediumModel().id, meanRatio: 1.4, measuredAttempts: 1 }),
+      ]);
+
+    it('names which prices were compared uncorrected', () => {
+      const decision = uneven();
+      const text = decision.explanation.join('\n');
+
+      expect(text).toContain('Uneven cost comparison');
+      expect(text).toContain(`${cheapModel().id} (10 measured runs)`);
+      expect(text).toContain(`${mediumModel().id} (1 measured run)`);
+    });
+
+    it('carries the uncorrected model’s reason, so it can be audited', () => {
+      const medium = uneven().evaluations.find((e) => e.modelId === mediumModel().id);
+
+      expect(medium?.costCorrection?.applied).toBe(false);
+      expect(medium?.costCorrection?.measuredAttempts).toBe(1);
+      expect(uneven().explanation.join(' ')).toContain('price not corrected: only 1 measured');
+    });
+
+    it('states the dependency without compensating for it', () => {
+      // The tempting fix -- give the uncorrected model the others' ratio -- chose
+      // the dearer model on the data that surfaced this, because the error is
+      // model-specific. So the uncorrected projection must be exactly what it
+      // would have been had nothing been measured.
+      const uncorrectedAlone = route([
+        measured({ modelId: cheapModel().id, meanRatio: 2, measuredAttempts: 10 }),
+      ]).evaluations.find((e) => e.modelId === mediumModel().id);
+      const medium = uneven().evaluations.find((e) => e.modelId === mediumModel().id);
+
+      expect(medium?.cost.expectedTotalToSuccess).toBe(
+        uncorrectedAlone?.cost.expectedTotalToSuccess,
+      );
+    });
+
+    it('stays quiet when every price was corrected', () => {
+      const decision = route([
+        measured({ modelId: cheapModel().id, meanRatio: 2, measuredAttempts: 10 }),
+        measured({ modelId: mediumModel().id, meanRatio: 1.4, measuredAttempts: 10 }),
+      ]);
+
+      expect(decision.explanation.join(' ')).not.toContain('Uneven cost comparison');
+      expect(decision.explanation.join(' ')).not.toContain('price not corrected');
+    });
+  });
+
   it('says nothing when no price was corrected', () => {
     // An unapplied correction on every candidate would be noise in every
     // explanation, so absence has to stay silent.

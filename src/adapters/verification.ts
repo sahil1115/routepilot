@@ -349,7 +349,9 @@ export const LOOP_VERIFICATION: LoopVerification = {
       'proves the decision, target selection, handoff and a real escalated attempt. ' +
       'It does not prove a cheap model genuinely failing and a stronger one recovering, ' +
       'which needs a task one reliably fails and the other completes -- not ' +
-      'deterministic, and not manufactured. See docs/RUN_LOOP.md.',
+      'deterministic, and not manufactured. One attempt to provoke it, a semver ' +
+      'ordering task with a strict acceptance check, produced six successes and no ' +
+      'escalation: Haiku five of five, then Sonnet once. See docs/RUN_LOOP.md.',
     'NOT CONFIRMED: budget enforcement across real attempts, retry and provider ' +
       'fallback against a real agent, and the loop on any platform other than ' +
       'Windows.',

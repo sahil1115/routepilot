@@ -152,15 +152,47 @@ rather than being told it. Nor does it show the handoff helped; a one-line bug
 is fixable without reading a briefing. Telemetry is disabled for
 `--force-escalation` runs by design, so nothing reached the store.
 
+### Trying to provoke a real failure
+
+To close the remaining gap, a second workspace asked for something a cheap model
+might plausibly get wrong: extend a version comparator to the full Semantic
+Versioning 2.0.0 ordering rules — pre-release precedence, numeric against
+alphanumeric identifiers, build metadata ignored. An acceptance command checked
+every ordered pair from the specification's own examples, so a miss would be
+classified `MODEL_WEAKNESS` and escalate. Before any real run, a reference
+implementation was confirmed to pass it and the starting code to fail it, so a
+failure could only mean the model.
+
+Six real runs on 2026-09-16, with nothing injected:
+
+| run | model  | result    | cost    | output tokens |
+| --- | ------ | --------- | ------- | ------------- |
+| 1   | Haiku  | succeeded | $0.0240 | 4,782         |
+| 2   | Haiku  | succeeded | $0.0267 | 5,328         |
+| 3   | Haiku  | succeeded | $0.0220 | 4,385         |
+| 4   | Haiku  | succeeded | $0.0248 | 4,941         |
+| 5   | Haiku  | succeeded | $0.0342 | 6,824         |
+| 6   | Sonnet | succeeded | $0.0182 | 1,817         |
+
+**No escalation.** Haiku met the specification every time, so this task cannot
+test it. A clearly specified single-file task does not separate the tiers:
+spelling the rules out plainly enough for the acceptance check to be fair made
+them plain enough for Haiku.
+
+Run 6 is the other result. After five measured runs Haiku's projected cost —
+4.03x too low — was corrected, Sonnet's was not, and routing switched. Sonnet
+was the cheaper model for this task despite costing twice as much per token.
+That comparison was uneven, and is written up in
+[CONFIGURATION.md](CONFIGURATION.md#a-correction-can-change-the-route-while-a-competitor-is-unmeasured).
+
 ### Limitations: what was not verified
 
-**Escalation has still never happened for real.** It remains the largest gap.
-There is a structural reason this fixture cannot close it:
-`weakness.broke-validation` requires `repositoryBrokenBeforeRun !== true`, and
-the fixture ships with a _failing_ test — correctly, since a model that fails to
-fix an already-broken repository has not broken anything. Triggering a real
-vertical escalation needs a second fixture that starts passing plus a model that
-reliably fails it, which is not deterministic.
+**No real model has yet failed and been escalated away from.** It remains the
+largest gap. Escalation has fired from a synthetic failure, and one attempt to
+provoke a real one produced six successes. Closing it likely needs work that
+cheaper models lose track of — a change spanning several files that must stay
+consistent — measured over a batch as a failure rate, not expected from a
+single run.
 
 Also unverified: budget enforcement across real attempts, retry and provider
 fallback against a real agent, and the loop on any platform other than Windows.

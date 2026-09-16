@@ -391,6 +391,40 @@ ever lower a price.
 A correction that moved a decision is named in `routepilot route --explain`, so
 a projection that differs from your price table says why.
 
+### A correction can change the route while a competitor is unmeasured
+
+Correction is per model, and a model is only corrected once it has
+`minimumMeasuredAttempts` of its own. So a decision can compare one model's
+corrected price with another's raw projection — and those are not like with
+like.
+
+This was observed on a real task on 2026-09-16. Haiku ran five times, its
+measured spend came in at **4.03x** its projection, and its price was corrected
+(capped at 3x). Sonnet had run once, at **1.39x**, and stayed uncorrected. The
+next decision switched from Haiku to Sonnet. That switch happened to be right —
+Sonnet cost $0.0182 against Haiku's $0.0263 average, because Haiku wrote roughly
+2.8x the output tokens for the same task — but it rested on an uneven
+comparison, and a task where Sonnet was just as underestimated would have
+switched to the dearer model.
+
+When that happens, `routepilot route --explain` now says so:
+
+```
+Uneven cost comparison: measured spend corrected anthropic/haiku-4-5 (5 measured
+runs) but not anthropic/sonnet-5 (1 measured run). Uncorrected estimates are raw
+projections and may be low by a different margin.
+```
+
+It is **stated, not compensated for.** The obvious fix — give the unmeasured
+model the other models' average correction — chooses the dearer model on the
+very data that surfaced this, because the error is model-specific: the same
+task was projected 4x too low for one model and 1.4x too low for the other.
+Token projections cannot see how verbose a particular model is inside an agent
+loop, and no single multiplier recovers that.
+
+The cap has a cost too. A model measured at 4.03x and priced at 3x is still
+projected below what it actually costs.
+
 Unlike exploration, this spends nothing to learn — it re-reads what was already
 paid — which is why it defaults to on.
 

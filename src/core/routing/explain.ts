@@ -52,6 +52,12 @@ export function explainDecision(
     }
   }
 
+  const uneven = describeUnevenCorrection(decision.evaluations);
+  if (uneven !== null) {
+    lines.push('');
+    lines.push(uneven);
+  }
+
   if (decision.excluded.length > 0) {
     lines.push('');
     lines.push('Excluded before scoring:');
@@ -102,6 +108,8 @@ function describeCandidate(
     parts.push(
       `price corrected ${candidate.costCorrection.factor.toFixed(2)}x from measured spend`,
     );
+  } else if (candidate.costCorrection !== undefined) {
+    parts.push(`price not corrected: ${candidate.costCorrection.reason}`);
   }
   if (candidate.fleetTier !== undefined) {
     // The user's own label, reported so a decision can be read against the
@@ -111,6 +119,41 @@ function describeCandidate(
 
   const suffix = failures.length > 0 ? ` — rejected: ${failures.join(', ')}` : '';
   return `${marker} ${candidate.modelId} (${candidate.tier}): ${parts.join(', ')}${suffix}`;
+}
+
+/**
+ * Warn when some candidates' prices were corrected from measured spend and
+ * others were not.
+ *
+ * The comparison is then uneven. A corrected price has been checked against
+ * real invoices; an uncorrected one is still the raw projection, and the
+ * projections this was observed on ran low by 1.4x to 4x depending on the
+ * model. The decision is not wrong because of that, but it rests on it, and a
+ * reader should not have to reconstruct that from the per-candidate lines.
+ *
+ * Stated rather than compensated for. Filling an uncorrected model with the
+ * other models' measured ratio looks like the fix and chose the dearer model
+ * on the data that surfaced this -- the error is model-specific, not shared.
+ */
+function describeUnevenCorrection(evaluations: readonly ModelEvaluation[]): string | null {
+  const corrected = evaluations.filter((e) => e.costCorrection?.applied === true);
+  const uncorrected = evaluations.filter(
+    (e) => e.costCorrection !== undefined && !e.costCorrection.applied,
+  );
+  if (corrected.length === 0 || uncorrected.length === 0) return null;
+
+  const runs = (e: ModelEvaluation): string => {
+    const n = e.costCorrection?.measuredAttempts ?? 0;
+    return `${String(n)} measured run${n === 1 ? '' : 's'}`;
+  };
+
+  return (
+    'Uneven cost comparison: measured spend corrected ' +
+    corrected.map((e) => `${e.modelId} (${runs(e)})`).join(', ') +
+    ' but not ' +
+    uncorrected.map((e) => `${e.modelId} (${runs(e)})`).join(', ') +
+    '. Uncorrected estimates are raw projections and may be low by a different margin.'
+  );
 }
 
 function describeFailedConstraints(candidate: ModelEvaluation): string[] {
