@@ -231,23 +231,39 @@ describe('a satisfied task is not escalated over an unrelated red suite', () => 
 });
 
 describe('the substantive gate reads the filtered evidence', () => {
-  it('refuses when every substantive verdict was inherited', async () => {
-    // Weight alone is not enough. After filtering, the attributable evidence is
-    // the broken typecheck (0.10) and the failed criterion (0.20) -- 0.30, over
-    // the floor. But neither is a build or a test, so nothing here says the
-    // code does the right thing, and the gate that asks for that refuses.
+  it('refuses when the only substantive verdict was inherited', async () => {
+    // The suite was red before this attempt and is red after, so it says
+    // nothing about the model and is filtered out. What remains attributable is
+    // the typecheck the attempt broke: 0.10, under the 0.25 floor.
     //
-    // Read against the *unfiltered* outcome it would see the failing suite and
-    // admit, which is exactly the leak this exists to close.
+    // Read against the *unfiltered* outcome, the failing suite would carry it
+    // over the floor and the model would be marked down for a failure it
+    // inherited. That is the leak this closes, and the reason given names which
+    // rule refused rather than merely that one did.
     const built = build({
       soleModel: true,
-      acceptance: [ACCEPTANCE],
-      failingAfter: ['npm run test', 'npm run typecheck', 'npm run e2e'],
+      failingAfter: ['npm run test', 'npm run typecheck'],
     });
     const result = await built.run();
 
     expect(result.attempts[0]?.failureType).toBe('MODEL_WEAKNESS');
-    expect(result.learning?.eligibility).toBe('no-substantive-evidence');
+    expect(result.learning?.eligibility).toBe('insufficient-evidence');
     expect(built.observe).not.toHaveBeenCalled();
+  });
+
+  it('admits a failed acceptance criterion, which is the user’s own check', async () => {
+    // Acceptance commands are written by the user and say what this task had to
+    // achieve; the agent does not grade them. A criterion this attempt failed
+    // is evidence about the model, and a workspace verified only that way used
+    // to teach the router nothing whatever it did.
+    const built = build({
+      soleModel: true,
+      acceptance: [ACCEPTANCE],
+      failingAfter: ['npm run e2e'],
+    });
+    const result = await built.run();
+
+    expect(result.learning?.eligibility).toBe('admitted');
+    expect(built.observe).toHaveBeenCalled();
   });
 });

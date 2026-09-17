@@ -75,6 +75,13 @@ export const MINIMUM_EVIDENCE = 0.25;
  * neither is evidence a *task* was done. Build and tests are: they exercise the
  * change against the rest of the repository.
  *
+ * So is acceptance, and for a stronger reason. `routing.acceptance` commands are
+ * written by the user and say what *this task* had to achieve; the agent does
+ * not get to grade them, and `taskCriteriaMet` is set from nothing else. Leaving
+ * them out meant a workspace verified by a task-specific command and no npm
+ * test script could succeed indefinitely and teach the router nothing -- the
+ * most direct evidence available was the one kind that did not count.
+ *
  * The rule asks whether one of these produced a **verdict**, not whether it
  * passed. A failing test suite is exactly as informative as a passing one, and
  * admitting only successes would teach the router that every model always
@@ -85,7 +92,7 @@ export const MINIMUM_EVIDENCE = 0.25;
  * available; this asks whether any of it bore on the task. A run can clear the
  * floor on hygiene alone, and one did.
  */
-export const SUBSTANTIVE_CHECKS = ['build', 'tests'] as const;
+export const SUBSTANTIVE_CHECKS = ['build', 'tests', 'acceptance'] as const;
 
 /**
  * Whether any check that bears on the task produced a verdict.
@@ -97,7 +104,9 @@ export const SUBSTANTIVE_CHECKS = ['build', 'tests'] as const;
  * claiming parity is what failed the first time.
  */
 export function hasSubstantiveEvidence(outcome: TaskOutcome): boolean {
-  return outcome.buildPassed !== null || outcome.testsPassed !== null;
+  return (
+    outcome.buildPassed !== null || outcome.testsPassed !== null || outcome.taskCriteriaMet !== null
+  );
 }
 
 /** How the learned model may be used. */

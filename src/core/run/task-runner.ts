@@ -39,7 +39,7 @@ import type {
   RunRequest,
   RunResult,
 } from '../types/run.js';
-import type { Clock } from '../ports.js';
+import type { Clock, WorkspaceObserverPort } from '../ports.js';
 import { systemClock } from '../ports.js';
 import type { ModelRegistry } from '../registry/model-registry.js';
 import type { RoutingEngine } from '../routing/routing-engine.js';
@@ -110,6 +110,15 @@ export interface TaskRunnerOptions {
    * unknown baseline must never read as a healthy one.
    */
   readonly repositoryBrokenBeforeRun?: boolean | undefined;
+  /**
+   * Observes what actually changed in the workspace.
+   *
+   * Absent means the runner believes the agent's own account, which is a lower
+   * bound: an edit made through a shell command appears in no tool event, so a
+   * run that changed files could be recorded as having changed none -- and the
+   * count decides whether anything is validated.
+   */
+  readonly workspace?: WorkspaceObserverPort | undefined;
 }
 
 /** Runs one task to a conclusion. */
@@ -124,6 +133,7 @@ export class TaskRunner {
   readonly #baselineMode: BaselineMode;
   /** Stated by the caller. `undefined` means "not stated", never "healthy". */
   readonly #repositoryBrokenOverride: boolean | undefined;
+  readonly #workspace: WorkspaceObserverPort | undefined;
 
   readonly #classifier = new FailureClassifier();
   readonly #struggle = new StruggleMonitor();
@@ -143,6 +153,7 @@ export class TaskRunner {
     // "nobody looked" indistinguishable from "it was proven healthy", and every
     // production run took the second reading.
     this.#repositoryBrokenOverride = options.repositoryBrokenBeforeRun;
+    this.#workspace = options.workspace;
   }
 
   /** Run one task. Never throws for a routine outcome. */
@@ -407,8 +418,18 @@ export class TaskRunner {
       ...(handoff === null ? {} : { priorAttemptSummary: summarise(handoff) }),
     };
 
+    // Observed before the agent runs, so what it did can be compared with what
+    // it said it did. Null means the workspace cannot be observed this way --
+    // unknown, and treated below as "assume it was touched".
+    const before = await this.#workspace?.snapshot(request.workspaceRoot);
+
     const outcome = await this.#executor.execute(executionRequest, model);
     const signals = observeAll(outcome.events, this.#clock);
+
+    const observed =
+      before === undefined || before === null
+        ? null
+        : await this.#workspace?.changedSince(request.workspaceRoot, before);
 
     // A finished run is validated against its full plan. A *failed* one that
     // nonetheless edited files gets a lightweight plan instead — syntax only,
@@ -420,8 +441,23 @@ export class TaskRunner {
     //
     // An agent that changed nothing cannot have broken anything, so that case
     // is skipped rather than paid for.
+    //
+    // "Changed nothing" is now an *observation* where one can be made. An
+    // agent's own account of which files it touched comes from its tool events,
+    // and an edit made through a shell command appears in none of them -- so a
+    // task that rewrote a file with `sed` could be recorded as changing nothing
+    // and skip the checks that would have caught it. Where the workspace cannot
+    // be observed at all, the reported count is used and the unknown is
+    // resolved towards validating rather than away from it.
     // Any execution's edits count, not only the final one's.
-    const touched = outcome.touchedWorkspace === true || outcome.result.changedFiles.length > 0;
+    const reportedTouch =
+      outcome.touchedWorkspace === true || outcome.result.changedFiles.length > 0;
+    const touched =
+      observed === null || observed === undefined ? reportedTouch : observed.length > 0;
+
+    // Named files from both sources. The agent knows what it meant to edit; git
+    // knows what actually changed. Neither is a superset of the other.
+    const changedFiles = [...new Set([...outcome.result.changedFiles, ...(observed ?? [])])].sort();
 
     const validation =
       outcome.result.status === 'completed'
@@ -469,7 +505,7 @@ export class TaskRunner {
         ? {}
         : { adapterErrorSummary: outcome.result.errorSummary }),
       ...(validation === undefined ? {} : { validation }),
-      changedFiles: outcome.result.changedFiles,
+      changedFiles,
       taskAmbiguity: request.features.task.ambiguity,
       // The structured comparison, per check. Blame is about what *this*
       // attempt did, so it is the attempt-level one -- against the state this
@@ -520,7 +556,7 @@ export class TaskRunner {
         usage,
         usageComplete,
         durationMs,
-        changedFiles: outcome.result.changedFiles,
+        changedFiles,
         failedChecks: failedChecks(validation),
         viaEscalation,
         handoff,

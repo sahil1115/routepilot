@@ -94,6 +94,23 @@ request by the caller that knows why it is safe.
 
 ---
 
+## Observing what changed
+
+Before and after each attempt RoutePilot runs `git status --porcelain
+--untracked-files=all` in the workspace, as argv and never through a shell, and
+compares the two listings. Nothing is read, written or committed; the only
+information taken is which paths differ.
+
+It is there because an agent's own list of changed files comes from its tool
+events, and an edit made through a shell command appears in none of them — so a
+run that rewrote a file could be recorded as having changed nothing, and skip
+the validation that decision controls.
+
+A workspace that is not a git repository yields **unknown**, not "nothing
+changed", and the run falls back to what the agent reported.
+
+---
+
 ## Command timeouts
 
 Every spawned process has a timeout. A validation command that hangs is

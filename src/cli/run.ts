@@ -40,6 +40,7 @@ import {
 import { buildRegistries } from '../config/registries.js';
 import { toRoutingPolicy } from '../config/policy.js';
 import type { RoutePilotConfig } from '../config/types.js';
+import { GitWorkspaceObserver } from '../infra/git-workspace-observer.js';
 import { NodeCommandRunner } from '../infra/node-command-runner.js';
 import { resolveNpmCommand } from '../infra/npm-command.js';
 import { block, money, renderTable } from './format.js';
@@ -263,6 +264,10 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     // pre-run state to "healthy", so a repository that was already failing had
     // its failures blamed on the model, escalated away from, and learned from.
     baseline: config.routing.baseline,
+    // What actually changed, rather than what the agent said it changed. An
+    // edit made through a shell command appears in no tool event, and the
+    // change count is what decides whether anything gets validated.
+    workspace: new GitWorkspaceObserver(new NodeCommandRunner()),
     // Checks are derived from the workspace's own manifest scripts. Nothing is
     // invented: a check is configured only where the repository declares a
     // script for it, and a repository that declares none is validated by

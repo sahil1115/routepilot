@@ -199,3 +199,41 @@ export interface Clock {
 
 /** The real clock. */
 export const systemClock: Clock = { now: () => Date.now() };
+
+/**
+ * What changed in a workspace, observed rather than reported.
+ *
+ * `AgentResult.changedFiles` is assembled from an agent's own tool events, and
+ * an agent that edits a file through a shell command reports no path at all --
+ * one adapter says so in as many words, and the runner then used
+ * the count to decide whether anything needed validating. So a task that
+ * changed files through `sed` could be recorded as having changed nothing, and
+ * skip the checks that would have caught it.
+ *
+ * Every method may answer `null`, which means **unknown** and never "nothing
+ * changed": a workspace that is not a repository cannot be compared this way,
+ * and a caller must treat that as "assume it was touched" rather than as a
+ * clean bill of health.
+ */
+export interface WorkspaceObserverPort {
+  /**
+   * Record the workspace's current state, or `null` when it cannot be observed.
+   *
+   * The value is opaque to the core: only {@link changedSince} interprets it.
+   */
+  snapshot(workspaceRoot: string): Promise<WorkspaceSnapshot | null>;
+  /**
+   * Paths that differ from the snapshot, workspace-relative.
+   *
+   * `null` when the comparison could not be made at all.
+   */
+  changedSince(
+    workspaceRoot: string,
+    snapshot: WorkspaceSnapshot,
+  ): Promise<readonly string[] | null>;
+}
+
+/** An opaque record of a workspace's state, produced by a {@link WorkspaceObserverPort}. */
+export interface WorkspaceSnapshot {
+  readonly entries: ReadonlyMap<string, string>;
+}

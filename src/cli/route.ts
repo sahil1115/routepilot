@@ -17,7 +17,7 @@ import { LearnedSuccessModel } from '../core/learning/success-model.js';
 import type { LearningStore } from '../core/types/learning.js';
 import type { TelemetryStore } from '../core/types/telemetry.js';
 import type { CalibrationVerdict, PredictionStore } from '../core/types/calibration.js';
-import { assessCalibration, NOT_ASSESSED } from '../core/calibration/gate.js';
+import { assessCalibration } from '../core/calibration/gate.js';
 import { resolveShadowPolicies } from '../core/shadow/policies.js';
 import { ShadowRouter } from '../core/shadow/shadow-router.js';
 import type { ShadowComparison, ShadowStore } from '../core/types/shadow.js';
@@ -119,10 +119,13 @@ export async function routeTask(options: RouteOptions): Promise<RouteResult> {
   // the *learned* predictions: pooling them with priors would let good priors
   // disguise bad learning (spec section 41).
   const history = options.learningStore?.loadPredictions?.(CALIBRATION_WINDOW, 'learned') ?? [];
-  const calibration =
-    history.length === 0
-      ? NOT_ASSESSED
-      : assessCalibration(toScored(history), toCalibrationThresholds(options.config));
+  // Assessed even with nothing to assess. `NOT_ASSESSED` carries
+  // `mayApply: true` unconditionally, so an empty history silently overrode
+  // `requireCalibration` -- the setting that says "do not act on learning until
+  // it is proven" was ignored in exactly the state it exists for, and learning
+  // applied unproven until the first prediction happened to be recorded.
+  // `assessCalibration` answers the same question and honours the threshold.
+  const calibration = assessCalibration(toScored(history), toCalibrationThresholds(options.config));
 
   const learned = new LearnedSuccessModel(
     options.learningStore,

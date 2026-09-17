@@ -94,8 +94,8 @@ An outcome is admitted only if **all** of these hold:
   cancellation
 - something was actually evaluated (`score !== null`; unknown is not failure)
 - the score rests on at least 25% of the possible evidence
-- a **substantive check produced a verdict** — a build or a test suite, not
-  syntax or lint alone
+- a **substantive check produced a verdict** — a build, a test suite or a
+  configured acceptance command, not syntax or lint alone
 - **exactly one model was involved** — after an escalation there is no honest
   way to say whose work produced the result
 
@@ -126,6 +126,16 @@ does not get to grade — and is `null` whenever none are configured or none
 produced a verdict.
 
 ### The evidence ceiling
+
+Acceptance counts as substantive evidence, alongside a build and a test suite.
+It is the user's own command, saying what this task had to achieve, and the
+agent does not get to grade it. Until 2026-09-18 it did not count, so a
+workspace verified by a task-specific acceptance command and no `npm test`
+script could succeed indefinitely and teach the router nothing — the most direct
+evidence available was the one kind excluded.
+
+Hygiene still does not count. Syntax and lint are equally true of code that does
+entirely the wrong thing.
 
 `userAccepted` is permanently unset — no accept/reject signal exists to produce
 it — so the maximum `evidence` a real run can reach is **0.85** with acceptance
@@ -162,6 +172,16 @@ quality of prediction.
 would deadlock — predictions only accumulate while learning is active — so the
 default is "withdraw on evidence of miscalibration", and `requireCalibration`
 gives the strict behaviour to operators who want it.
+
+**`requireCalibration` deadlocks, and now says so.** Until 2026-09-18 an empty
+prediction history bypassed the setting entirely: the verdict was hard-coded to
+"may apply", so strict mode silently allowed learning until the first prediction
+happened to be recorded — the one state the setting exists for. It is now
+honoured from the start, which means a strict installation never activates
+learning on its own. That is the honest behaviour of the rule as written; if you
+want proof before activation, you have to supply predictions from a run where
+learning was applied, and there is no supported way to do that yet. Leave it
+`false` unless you intend to keep learning off.
 
 ---
 

@@ -50,8 +50,12 @@ const CASES: [string, TaskOutcome][] = [
   ['not model attributable', outcome({ testsPassed: true, failureType: 'ENVIRONMENT_FAILURE' })],
   ['nothing evaluated', outcome()],
   ['too little evidence', outcome({ syntaxValid: true, lintPassed: true })],
-  // Above the floor, but nothing that bears on whether the work was right.
-  ['hygiene only', outcome({ syntaxValid: true, lintPassed: true, taskCriteriaMet: true })],
+  // Above the floor, and still nothing that *checked* the work. A user saying
+  // yes is a signal about satisfaction, not a verdict on the code.
+  [
+    'hygiene and a user signal',
+    outcome({ syntaxValid: true, lintPassed: true, userAccepted: true }),
+  ],
   ['escalated', outcome({ testsPassed: true, escalationCount: 1 })],
   ['two models', outcome({ testsPassed: true, modelsUsed: ['a/one', 'b/two'] })],
   ['no model at all', outcome({ testsPassed: true, modelsUsed: [] })],
@@ -90,11 +94,16 @@ describe('learning and calibration refuse the same runs', () => {
     // Nothing evaluated. Reported as such rather than as "not the model's
     // fault", which is true of it but says far less.
     expect(named(outcome())).toBe('no-score');
-    // Enough evidence by weight -- 0.35 -- but none of it from a build or a
-    // test, so nothing here says the code does the right thing.
-    expect(named(outcome({ syntaxValid: true, lintPassed: true, taskCriteriaMet: true }))).toBe(
+    // Enough evidence by weight -- 0.30 -- but nothing ran against the code, so
+    // nothing here says it does the right thing.
+    expect(named(outcome({ syntaxValid: true, lintPassed: true, userAccepted: true }))).toBe(
       'no-substantive-evidence',
     );
+    // Acceptance does count. It is the user's own command, saying what this
+    // task had to achieve, and the agent does not get to grade it -- so a
+    // workspace with no test script is no longer unable to teach the router
+    // anything whatever it does.
+    expect(named(outcome({ syntaxValid: true, taskCriteriaMet: true }))).toBe('admitted');
     expect(named(outcome({ testsPassed: true, escalationCount: 1 }))).toBe('escalated');
     expect(named(outcome({ testsPassed: true, modelsUsed: [] }))).toBe('multiple-models');
   });
