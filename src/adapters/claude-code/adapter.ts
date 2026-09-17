@@ -28,6 +28,7 @@ import type {
   AgentStatus,
   AgentSupportDecision,
 } from '../../core/types/agent.js';
+import { composePrompt } from '../prompt.js';
 import type { ModelSpec } from '../../core/types/model.js';
 import { probeExecutable, runProcess, type RunHandle } from '../process/runner.js';
 import {
@@ -259,7 +260,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const args = [
       ...this.#commandArgs,
       '--print',
-      request.prompt,
+      // The task, plus the handoff when this is not the first attempt.
+      composePrompt(request),
       '--output-format',
       'stream-json',
       // stream-json requires verbose in print mode.

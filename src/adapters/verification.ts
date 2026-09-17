@@ -346,9 +346,13 @@ export const LOOP_VERIFICATION: LoopVerification = {
       'largest gap. It was observed firing on 2026-09-16 from a first failure injected ' +
       'by `--force-escalation model-weakness`: Haiku to Sonnet, escalate-vertical, the ' +
       'real Sonnet attempt succeeded, and the two-model outcome trained nothing. That ' +
-      'proves the decision, target selection and a real escalated attempt. It does NOT ' +
-      'prove the handoff, which an earlier version of this note claimed: the briefing is ' +
-      'built and carried on the request, and no adapter reads it. ' +
+      'proves the decision, target selection and a real escalated attempt. It did NOT ' +
+      'prove the handoff, which an earlier version of this note claimed: on the day of ' +
+      'that run the briefing was built and carried on the request, and no adapter read ' +
+      'it. Since 2026-09-18 every adapter composes its prompt through `composePrompt`, ' +
+      'and a test reads the argv a real ClaudeCodeAdapter builds to confirm the briefing ' +
+      'is in it -- delivery proven at the process boundary. Whether a briefed model is ' +
+      'more likely to succeed remains untested. ' +
       'It does not prove a cheap model genuinely failing and a stronger one recovering, ' +
       'which needs a task one reliably fails and the other completes -- not ' +
       'deterministic, and not manufactured. One attempt to provoke it, a semver ' +

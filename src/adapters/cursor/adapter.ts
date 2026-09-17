@@ -29,6 +29,7 @@ import type {
   AgentStatus,
   AgentSupportDecision,
 } from '../../core/types/agent.js';
+import { composePrompt } from '../prompt.js';
 import type { ModelSpec } from '../../core/types/model.js';
 import { probeExecutable, runProcess, type RunHandle } from '../process/runner.js';
 import { normalizeCursorEvent, normalizeCursorResult, parseLine } from './events.js';
@@ -170,7 +171,8 @@ export class CursorCliAdapter implements AgentAdapter {
         '--trust',
         '--model',
         model.modelId,
-        request.prompt,
+        // The task, plus the handoff when this is not the first attempt.
+        composePrompt(request),
       ],
       cwd: request.workspaceRoot,
       timeoutMs: this.#timeoutMs,

@@ -491,6 +491,49 @@ describe('Claude Code adapter', () => {
     expect(args).toContain('add a test for the parser');
   });
 
+  it('delivers the escalation handoff in the prompt it sends', async () => {
+    // What the 2026-09-16 escalation was said to prove and did not. The runner
+    // built this summary and put it on the request; the adapter sent
+    // `request.prompt` and dropped it, so the stronger model was handed a
+    // workspace another model had edited and no account of what happened.
+    const recorded = join(process.cwd(), 'node_modules', '.routepilot-handoff.json');
+    const recording = await stub({ stdout: [], recordArgsTo: recorded });
+    const adapter = new ClaudeCodeAdapter({
+      command: recording.command,
+      commandArgs: recording.commandArgs,
+    });
+
+    const session = await adapter.execute(
+      request({
+        workspaceRoot: recording.dir,
+        priorAttemptSummary: 'Renamed sessionId to id in src/session.ts. Tests still fail.',
+      }),
+      model,
+    );
+    await session.result;
+
+    const args = JSON.parse(await readFile(recorded, 'utf8')) as string[];
+    const prompt = args[args.indexOf('--print') + 1] ?? '';
+
+    expect(prompt).toContain('add a test for the parser');
+    expect(prompt).toContain('Renamed sessionId to id in src/session.ts');
+  });
+
+  it('sends no handoff section on a first attempt', async () => {
+    const recorded = join(process.cwd(), 'node_modules', '.routepilot-no-handoff.json');
+    const recording = await stub({ stdout: [], recordArgsTo: recorded });
+    const adapter = new ClaudeCodeAdapter({
+      command: recording.command,
+      commandArgs: recording.commandArgs,
+    });
+
+    const session = await adapter.execute(request({ workspaceRoot: recording.dir }), model);
+    await session.result;
+
+    const args = JSON.parse(await readFile(recorded, 'utf8')) as string[];
+    expect(args[args.indexOf('--print') + 1]).toBe('add a test for the parser');
+  });
+
   it('declines a request needing a capability it lacks', () => {
     const adapter = new ClaudeCodeAdapter();
     const decision = adapter.canHandle(request({ workspaceRoot: '' }));

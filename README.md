@@ -240,8 +240,10 @@ The ones that would matter most if you were considering using this:
    fired once, on 2026-09-16, from a first failure injected by
    `--force-escalation`: the decision, the vertical target and a real Sonnet
    attempt all worked, and the escalated run taught the router nothing, as it
-   should. The **handoff was not delivered** — `TaskRunner` builds a briefing
-   for the next model and no adapter reads it. What remains unobserved is a
+   should. The handoff was **not delivered** on that run — the briefing was
+   built and no adapter read it — which was fixed on 2026-09-18; delivery is now
+   proven at the process boundary, and whether a briefed model does better is
+   untested. What remains unobserved is a
    cheap model genuinely failing a task and a stronger one recovering it. This
    is the largest remaining gap. Cursor also reports no token usage, so its
    costs are estimates rather than measurements.

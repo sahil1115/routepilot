@@ -145,11 +145,19 @@ projection, and a real second model executing and passing validation. It also
 shows the escalated outcome correctly teaching the router nothing.
 
 It does **not** prove the handoff, and an earlier version of this page claimed
-it did. `TaskRunner` builds a briefing and puts it on the execution request, but
-no adapter reads it: both CLI adapters send `request.prompt` and nothing else, so
-the second model received the original task and the workspace, and never the
-summary. Declared, plumbed, never consumed — the same shape of defect as
-`recordPredictions`, found by reading rather than by a test.
+it did. On the day of that run `TaskRunner` built a briefing, put it on the
+execution request, and no adapter read it: every adapter sent `request.prompt`
+and nothing else, so the second model received the original task and the
+workspace and never the summary. Declared, plumbed, never consumed — the same
+shape of defect as `recordPredictions`, and found by reading rather than by a
+test.
+
+Since 2026-09-18 every adapter composes its prompt through `composePrompt`, and
+a test reads the argv a real `ClaudeCodeAdapter` builds to confirm the briefing
+is in it. That proves **delivery**, at the process boundary. Whether being
+briefed makes the second model more likely to succeed is a separate claim, and
+one no run here has tested: the escalation above was a one-line bug that a
+competent agent fixes without reading anything.
 
 The cost above is also an **undercount**. See the note under the table below.
 

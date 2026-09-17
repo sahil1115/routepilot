@@ -23,6 +23,7 @@
  */
 
 import type { AgentEvent, AgentExecutionRequest, AgentResult } from '../../../core/types/agent.js';
+import { composePrompt } from '../../prompt.js';
 import type { ModelSpec } from '../../../core/types/model.js';
 import type { ProviderProtocol, ProviderRequest } from '../adapter.js';
 
@@ -54,7 +55,7 @@ export function anthropicMessagesProtocol(
         // Streaming is the point: the adapter delivers events as they arrive,
         // and a long response would otherwise risk an HTTP timeout.
         stream: true,
-        messages: [{ role: 'user', content: request.prompt }],
+        messages: [{ role: 'user', content: composePrompt(request) }],
       };
       if (options.system !== undefined) body['system'] = options.system;
 
