@@ -238,12 +238,13 @@ The ones that would matter most if you were considering using this:
 
 1. **Escalation has never been triggered by a real model failing.** It has
    fired once, on 2026-09-16, from a first failure injected by
-   `--force-escalation`: the decision, the vertical target, the handoff and a
-   real Sonnet attempt all worked, and the escalated run taught the router
-   nothing, as it should. What remains unobserved is a cheap model genuinely
-   failing a task and a stronger one recovering it. This is the largest
-   remaining gap. Cursor also reports no token usage, so its costs are
-   estimates rather than measurements.
+   `--force-escalation`: the decision, the vertical target and a real Sonnet
+   attempt all worked, and the escalated run taught the router nothing, as it
+   should. The **handoff was not delivered** — `TaskRunner` builds a briefing
+   for the next model and no adapter reads it. What remains unobserved is a
+   cheap model genuinely failing a task and a stronger one recovering it. This
+   is the largest remaining gap. Cursor also reports no token usage, so its
+   costs are estimates rather than measurements.
 2. **The loop is verified on Windows, through Claude Code.** The latest run, on
    2026-09-15, passed all ten checks, including three baseline-attribution
    scenarios — see [docs/RUN_LOOP.md](docs/RUN_LOOP.md). Budget enforcement
@@ -257,21 +258,29 @@ The ones that would matter most if you were considering using this:
    is applied.
 5. **Learning is inert in practice.** `run --execute` records outcomes and
    trains the router when `learning.enabled` is set, but a learned estimate is
-   only used after 200 recorded outcomes per model, and no installation is
-   known to have reached that.
+   only used after `learning.minimumTrainingSamples` outcomes for that model —
+   200 by default, configurable — and no installation is known to have reached
+   it.
 6. **Prices and priors in the example config are typed by a human**, unverified
    against any provider, and wrong ones produce confidently wrong routing.
-7. **Costs are measured only where an adapter reports usage.** Claude Code and
-   the direct provider do; Cursor reports none, so its figures stay estimates.
-   Every latency figure is still an estimate.
-8. **Cost projections can be wrong by up to 4x, differently per model, and
-   correction compares unevenly.** On 2026-09-16 the same task was projected
-   **4.03x** too cheap for Haiku and **1.39x** too cheap for Sonnet; Haiku wrote
-   about 2.8x the output tokens. Correction is per model and needs five measured
-   runs, so after five Haiku runs its price was corrected (capped at 3x, still
-   below its real cost) while Sonnet's was not, and routing switched to Sonnet.
-   That was the cheaper choice — $0.0182 against $0.0263 — on one Sonnet run and
-   one task. `route --explain` flags an uneven comparison but does not correct
+7. **Costs are measured only where an adapter reports usage, and cached tokens
+   were mispriced until 2026-09-18.** Claude Code and the direct provider report
+   usage; Cursor reports none, so its figures stay estimates. Worse, cached
+   input was priced as a _subset_ of ordinary input rather than in addition to
+   it, so an agent run carrying a large cached context was billed as almost
+   free: **every cost this project has published is an undercount**, and rows
+   recorded before the fix are excluded from cost correction rather than
+   repaired. Latency at routing time is an estimate; the duration of an attempt
+   that ran is measured.
+8. **Cost projections can be wrong by more than 4x, differently per model, and
+   correction compares unevenly.** On 2026-09-16 the same task was projected at
+   least **4.03x** too cheap for Haiku and **1.39x** too cheap for Sonnet; both
+   ratios are floors, because the measured side of them undercounted cached
+   tokens (limitation 7). Correction is per model and needs five measured runs,
+   so after five Haiku runs its price was corrected (capped at 3x, still below
+   its real cost) while Sonnet's was not, and routing switched to Sonnet.
+   Whether that was the cheaper choice is **not established**.
+   `route --explain` flags an uneven comparison but does not correct
    for it: averaging the other models' error would have picked the dearer model
    on this data. Earlier, on 2026-09-09, six runs came in at 0.68x. See
    [CONFIGURATION.md](docs/CONFIGURATION.md#a-correction-can-change-the-route-while-a-competitor-is-unmeasured).

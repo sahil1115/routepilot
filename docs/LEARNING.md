@@ -120,16 +120,18 @@ restated the checks rather than adding to them, and a task planning
 script cleared the 25% floor on a passing typecheck plus 0.2 of itself. A lone
 typecheck trained the router at a score of 1.0.
 
-`taskCriteriaMet` is now always `null` from the runner. Nothing in RoutePilot
-independently establishes it.
+`taskCriteriaMet` is no longer derived from the run's own outcome. It is set
+only by `routing.acceptance` commands — checks the user wrote, which the agent
+does not get to grade — and is `null` whenever none are configured or none
+produced a verdict.
 
 ### The evidence ceiling
 
-With `taskCriteriaMet` and `userAccepted` both permanently unset — no
-acceptance check and no accept/reject signal exists to produce them — the
-maximum `evidence` a real run can reach is **0.65**, not 1.0. `evidence` is a
-ratio against the full weight table, so the 25% floor still bites; but a
-reported 0.5 means two thirds of the reachable evidence, not half of it.
+`userAccepted` is permanently unset — no accept/reject signal exists to produce
+it — so the maximum `evidence` a real run can reach is **0.85** with acceptance
+commands configured and **0.65** without them, never 1.0. `evidence` is a ratio
+against the full weight table, so the 25% floor still bites; but a reported 0.5
+means well over half of the reachable evidence.
 
 ---
 
@@ -280,8 +282,8 @@ seven times in ten, and says nothing about whether those ten were fairly judged.
 4. **Not contextual in the full sense.** The bandit consumes per-(model, task,
    scope) estimates; it does not fit a model across features, so it will not
    generalise to an unseen context.
-5. **Language and framework are not learned over**, though spec section 38 asks
-   for them. Only model, task type and scope.
+5. **Framework is not learned over**, though spec section 38 asks for it.
+   Observations are partitioned by model, task type, scope and primary language.
 6. **`minimumTrainingSamples` defaults to 200 per model**, which is a great many
-   real runs before anything happens. Deliberate, but it means learning is inert
-   for a long time.
+   real runs before anything happens. It is configurable, but the default means
+   learning is inert for a long time.

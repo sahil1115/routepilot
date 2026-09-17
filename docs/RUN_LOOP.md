@@ -141,9 +141,17 @@ learning:     nothing — more than one model worked on it, so credit cannot be 
 ```
 
 This proves the escalation decision, vertical target selection, the budget
-projection, the handoff, and a real second model executing and passing
-validation. It also shows the escalated outcome correctly teaching the router
-nothing.
+projection, and a real second model executing and passing validation. It also
+shows the escalated outcome correctly teaching the router nothing.
+
+It does **not** prove the handoff, and an earlier version of this page claimed
+it did. `TaskRunner` builds a briefing and puts it on the execution request, but
+no adapter reads it: both CLI adapters send `request.prompt` and nothing else, so
+the second model received the original task and the workspace, and never the
+summary. Declared, plumbed, never consumed — the same shape of defect as
+`recordPredictions`, found by reading rather than by a test.
+
+The cost above is also an **undercount**. See the note under the table below.
 
 It does **not** prove that a real model fails a task on its own and a stronger
 one recovers it. The first attempt never called a model — the harness injects
@@ -174,18 +182,34 @@ Six real runs on 2026-09-16, with nothing injected:
 | 5   | Haiku  | succeeded | $0.0342 | 6,824         |
 | 6   | Sonnet | succeeded | $0.0182 | 1,817         |
 
+**Every cost in that table is an undercount.** RoutePilot kept only one cache
+figure per execution and priced it as a _subset_ of the input tokens, so with a
+few dozen ordinary input tokens and tens of thousands of cached ones, almost all
+of the cached context went unpriced. Real spend was higher than shown, the
+projections were therefore wrong by more than the ratios below, and which model
+was actually cheaper on this task is **not established**. The figures are left
+here as the record of what was observed; they will be restated after the
+accounting is fixed and the task re-run.
+
 **No escalation.** Haiku met the specification every time, so this task cannot
 test it. A clearly specified single-file task does not separate the tiers:
 spelling the rules out plainly enough for the acceptance check to be fair made
 them plain enough for Haiku.
 
 Run 6 is the other result. After five measured runs Haiku's projected cost —
-4.03x too low — was corrected, Sonnet's was not, and routing switched. Sonnet
-was the cheaper model for this task despite costing twice as much per token.
-That comparison was uneven, and is written up in
+measured at 4.03x too low, itself an undercount — was corrected, Sonnet's was
+not, and routing switched. Whether Sonnet was really the cheaper model for this
+task cannot be said until the cached tokens are priced. That comparison was
+uneven either way, and is written up in
 [CONFIGURATION.md](CONFIGURATION.md#a-correction-can-change-the-route-while-a-competitor-is-unmeasured).
 
 ### Limitations: what was not verified
+
+**The escalation handoff has never been delivered to an agent.** It is built and
+carried on the request, and no adapter reads it.
+
+**Measured costs before this was fixed are undercounts**, because cached input
+tokens were priced as a subset of ordinary input rather than in addition to it.
 
 **No real model has yet failed and been escalated away from.** It remains the
 largest gap. Escalation has fired from a synthetic failure, and one attempt to

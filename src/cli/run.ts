@@ -484,8 +484,8 @@ function refusalSection(result: RunCommandResult): string {
         'Not executed',
         '  This was a plan. Pass --execute to actually run the agent.',
         '',
-        '  No adapter has been verified against its real tool, so RoutePilot',
-        '  will not start one without being asked explicitly.',
+        '  Starting a real agent spends money and edits your files, so',
+        '  RoutePilot never does it without being asked explicitly.',
       ].join('\n');
     case 'no-adapter':
       return [

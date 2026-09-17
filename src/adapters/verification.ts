@@ -346,12 +346,22 @@ export const LOOP_VERIFICATION: LoopVerification = {
       'largest gap. It was observed firing on 2026-09-16 from a first failure injected ' +
       'by `--force-escalation model-weakness`: Haiku to Sonnet, escalate-vertical, the ' +
       'real Sonnet attempt succeeded, and the two-model outcome trained nothing. That ' +
-      'proves the decision, target selection, handoff and a real escalated attempt. ' +
+      'proves the decision, target selection and a real escalated attempt. It does NOT ' +
+      'prove the handoff, which an earlier version of this note claimed: the briefing is ' +
+      'built and carried on the request, and no adapter reads it. ' +
       'It does not prove a cheap model genuinely failing and a stronger one recovering, ' +
       'which needs a task one reliably fails and the other completes -- not ' +
       'deterministic, and not manufactured. One attempt to provoke it, a semver ' +
       'ordering task with a strict acceptance check, produced six successes and no ' +
       'escalation: Haiku five of five, then Sonnet once. See docs/RUN_LOOP.md.',
+    'EVERY MEASURED COST RECORDED BEFORE 2026-09-18 IS AN UNDERCOUNT. Usage ' +
+      'normalisation kept one cache figure per execution, and pricing treated it as a ' +
+      'SUBSET of the input tokens and capped it there -- so an execution reporting a few ' +
+      'dozen ordinary input tokens beside tens of thousands of cached ones was priced as ' +
+      'though the cached context were nearly free. Real spend was higher than every ' +
+      'figure published here, the 4.03x and 1.39x reconciliation ratios are floors ' +
+      'rather than measurements, and no conclusion about which model was cheaper on a ' +
+      'task survives it.',
     'NOT CONFIRMED: budget enforcement across real attempts, retry and provider ' +
       'fallback against a real agent, and the loop on any platform other than ' +
       'Windows.',

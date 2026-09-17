@@ -216,11 +216,12 @@ export function renderDecision(result: RouteResult, options: RenderOptions = {})
     sections.push(`Explanation (provider-neutral form)\n${indent(decision.explanation)}`);
   }
 
-  // Kept accurate as phases land: adapters, monitoring, escalation and
-  // telemetry are all built, but nothing calls them from the CLI yet.
+  // Kept accurate as phases land. `run --execute` has driven a real agent
+  // through the production path since 2026-09-08 (docs/RUN_LOOP.md); this
+  // command still only decides.
   sections.push(
     'Nothing was executed: `routepilot route` only selects a model. ' +
-      'No run command exposes the task runner yet (see docs/ROADMAP.md).',
+      'Use `routepilot run --execute` to run the task (see docs/RUN_LOOP.md).',
   );
 
   return sections.join('\n\n');

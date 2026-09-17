@@ -398,6 +398,13 @@ Correction is per model, and a model is only corrected once it has
 corrected price with another's raw projection — and those are not like with
 like.
 
+> **The numbers in this section are undercounts.** When they were measured,
+> cached input tokens were priced as a subset of ordinary input instead of in
+> addition to it, so most of a cached context cost nothing in RoutePilot's
+> arithmetic. The real ratios are larger than 4.03x and 1.39x, and which model
+> was cheaper is not established. The uneven-comparison problem the section
+> describes is unaffected: it is about correcting one model and not another.
+
 This was observed on a real task on 2026-09-16. Haiku ran five times, its
 measured spend came in at **4.03x** its projection, and its price was corrected
 (capped at 3x). Sonnet had run once, at **1.39x**, and stayed uncorrected. The

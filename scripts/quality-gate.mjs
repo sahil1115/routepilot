@@ -404,7 +404,9 @@ if (broken > 0 || gatesFailed.length > 0) {
 
 console.log(
   `\n  ${warn('READY, WITH STATED LIMITS')} — every gate passes and every checklist item is\n` +
-    '  either proven or explicitly unproven. RoutePilot routes; it has never\n' +
-    '  executed against a real model, and nothing here claims otherwise.',
+    '  either proven or explicitly unproven. RoutePilot routes and executes:\n' +
+    '  the loop has driven real models since 2026-09-08 (docs/RUN_LOOP.md).\n' +
+    '  What it has never done is escalate away from a real model failing, and\n' +
+    '  nothing here claims otherwise.',
 );
 process.exit(0);
