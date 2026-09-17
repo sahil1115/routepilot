@@ -198,9 +198,17 @@ export function event(
 export class ScriptedCommandRunner implements CommandRunnerPort {
   readonly requests: CommandRequest[] = [];
   #failing: Set<string>;
+  #timingOut: Set<string>;
 
-  constructor(failing: readonly string[] = []) {
+  /**
+   * @param failing Commands that exit non-zero.
+   * @param timingOut Commands that hang and are killed. A different outcome
+   *   entirely: such a command produced no verdict, and must not be scored as
+   *   one.
+   */
+  constructor(failing: readonly string[] = [], timingOut: readonly string[] = []) {
     this.#failing = new Set(failing);
+    this.#timingOut = new Set(timingOut);
   }
 
   /** Change what fails between runs, so an escalation can be seen to fix it. */
@@ -211,7 +219,19 @@ export class ScriptedCommandRunner implements CommandRunnerPort {
   run(request: CommandRequest): Promise<CommandOutcome> {
     this.requests.push(request);
     const label = [request.command, ...request.args].join(' ');
-    const fails = [...this.#failing].some((entry) => label.includes(entry));
+    const matches = (entries: Set<string>) => [...entries].some((entry) => label.includes(entry));
+
+    if (matches(this.#timingOut)) {
+      return Promise.resolve({
+        started: true,
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        timedOut: true,
+      });
+    }
+
+    const fails = matches(this.#failing);
 
     return Promise.resolve({
       started: true,

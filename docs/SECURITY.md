@@ -99,7 +99,14 @@ request by the caller that knows why it is safe.
 Every spawned process has a timeout. A validation command that hangs is
 abandoned and reported as _not run_ — which is different from _failed_, and the
 distinction is preserved all the way into the outcome score, because a check
-that could not run must not count against a model.
+that could not run must not count against a model. A command that starts and is
+then killed without an exit code is treated the same way.
+
+This paragraph described an intention rather than the behaviour until
+2026-09-18: `ValidationEngine` reported a timeout as a failing check, so a
+hanging acceptance command could be classified as model weakness, buy an
+escalation and train the router. The promise and the code now agree, and
+`src/core/run/timeout-is-not-a-verdict.test.ts` fails if they part again.
 
 ---
 

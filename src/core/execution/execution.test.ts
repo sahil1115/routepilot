@@ -689,7 +689,12 @@ describe('ValidationEngine — running', () => {
     expect(report.results[0]?.summary).toContain('could not be started');
   });
 
-  it('reports a timeout as a failure', async () => {
+  it('reports a timeout as unknown, not as a failing check', async () => {
+    // A check that was killed for taking too long has said nothing about the
+    // code. Reporting `false` here made RoutePilot's own timeout into evidence
+    // against the model: enough for MODEL_WEAKNESS, an escalation bought on
+    // it, and a negative observation learned from it. It also contradicted
+    // docs/SECURITY.md, which promises a timeout is reported as "not run".
     const engine = new ValidationEngine({
       runner: new ScriptedRunner({ timedOut: true, exitCode: null }),
       commands: { tests: { command: 'npm', args: ['test'] } },
@@ -697,8 +702,22 @@ describe('ValidationEngine — running', () => {
 
     const report = await engine.run({ checks: ['tests'], rationale: 'x' }, '/workspace');
 
-    expect(report.results[0]?.passed).toBe(false);
+    expect(report.results[0]?.passed).toBeNull();
     expect(report.results[0]?.summary).toContain('timed out');
+  });
+
+  it('reports a command killed without an exit code as unknown', async () => {
+    // Started, then died on a signal. `exitCode === 0` called that a failing
+    // check; it is an unfinished one.
+    const engine = new ValidationEngine({
+      runner: new ScriptedRunner({ started: true, exitCode: null }),
+      commands: { tests: { command: 'npm', args: ['test'] } },
+    });
+
+    const report = await engine.run({ checks: ['tests'], rationale: 'x' }, '/workspace');
+
+    expect(report.results[0]?.passed).toBeNull();
+    expect(report.results[0]?.summary).toContain('terminated');
   });
 });
 

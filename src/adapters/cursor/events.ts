@@ -86,11 +86,16 @@ export function normalizeCursorEvent(raw: unknown, now: number): AgentEvent | nu
     case 'shell': {
       // The command itself is not copied into the event: it can contain
       // secrets, and events are retained (spec section 33).
-      const failed = event['is_error'] === true || asNumber(event['exit_code']) !== 0;
+      // Three states, not two. An event with no `exit_code` and no `is_error`
+      // has not said how the command went, and `asNumber(undefined) !== 0` was
+      // reading that silence as a failure -- which the execution monitor then
+      // counted as struggle, and struggle buys escalations.
+      const exitCode = asNumber(event['exit_code']);
+      const ok = event['is_error'] === true ? false : exitCode === null ? null : exitCode === 0;
       return {
         kind: 'terminal-command',
         timestamp: now,
-        ok: !failed,
+        ...(ok === null ? {} : { ok }),
         summary: 'ran a terminal command',
       };
     }

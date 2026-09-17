@@ -214,10 +214,17 @@ export class ValidationEngine {
     const output = truncate(`${outcome.stdout}\n${outcome.stderr}`.trim());
 
     if (outcome.timedOut) {
+      // Not run, not failed. A command that was killed for taking too long has
+      // said nothing about the code: the test suite may have been about to
+      // pass, or the machine may have been busy, or a service the check needs
+      // may be down. Reporting `false` made the run's own timeout into evidence
+      // against the model -- enough for MODEL_WEAKNESS, an escalation bought on
+      // it, and a negative observation learned from it -- and contradicted the
+      // promise SECURITY.md makes about timeouts.
       return {
         check,
-        passed: false,
-        summary: `the ${check} check timed out`,
+        passed: null,
+        summary: `the ${check} check timed out before producing a verdict`,
         durationMs,
         output,
       };
@@ -235,6 +242,19 @@ export class ValidationEngine {
       };
     }
 
+    if (outcome.exitCode === null) {
+      // Started, then died without an exit code: killed by a signal, or the
+      // host ran out of memory. `exitCode === 0` would have called that a
+      // failing check. It is an unfinished one.
+      return {
+        check,
+        passed: null,
+        summary: `the ${check} command was terminated before it finished`,
+        durationMs,
+        output,
+      };
+    }
+
     const passed = outcome.exitCode === 0;
     return {
       check,
@@ -242,7 +262,7 @@ export class ValidationEngine {
       summary: passed
         ? `${check} passed`
         : `${check} failed with exit code ${String(outcome.exitCode)}`,
-      ...(outcome.exitCode === null ? {} : { exitCode: outcome.exitCode }),
+      exitCode: outcome.exitCode,
       output,
       durationMs,
     };
