@@ -80,7 +80,16 @@ function configFor(storagePath, { acceptance } = {}) {
         tier: 'cheap',
         contextWindow: 200_000,
         maxOutputTokens: 16_000,
-        pricing: { inputPerMillion: 1, outputPerMillion: 5 },
+        // Cache rates as well as the headline ones. An agent run is mostly
+        // cached context, so pricing reads at the full input rate would put
+        // RoutePilot's figure an order of magnitude above the CLI's own and
+        // fail the cross-check for a reason that is not a defect.
+        pricing: {
+          inputPerMillion: 1,
+          outputPerMillion: 5,
+          cachedInputPerMillion: 0.1,
+          cacheWritePerMillion: 1.25,
+        },
         capabilities: {
           toolUse: true,
           agenticExecution: true,
