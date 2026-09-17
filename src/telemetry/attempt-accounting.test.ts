@@ -33,6 +33,7 @@ import { steppingClock } from '../test-support/e2e-fixtures.js';
 import type {
   ExecutionAttemptRecord,
   OutcomeRecord,
+  RoutingRecord,
   TelemetryStore,
 } from '../core/types/telemetry.js';
 import type { AttributionReport } from '../core/types/execution.js';
@@ -59,11 +60,12 @@ const MODELS = [cheapModel(), mediumModel()];
 function captureStore() {
   const attempts: ExecutionAttemptRecord[] = [];
   const outcomes: OutcomeRecord[] = [];
+  const routing: RoutingRecord[] = [];
 
   const store: TelemetryStore = {
     enabled: true,
     recordRequest: () => undefined,
-    recordRouting: () => undefined,
+    recordRouting: (record) => routing.push(record),
     recordAttempt: (record) => attempts.push(record),
     recordEvents: () => undefined,
     recordEscalation: () => undefined,
@@ -76,7 +78,7 @@ function captureStore() {
     close: () => undefined,
   };
 
-  return { store, attempts, outcomes };
+  return { store, attempts, outcomes, routing };
 }
 
 function runAttempt(overrides: Partial<RunAttempt> = {}): RunAttempt {
@@ -130,6 +132,7 @@ function record(run: Partial<RunResult> & { attempts: readonly RunAttempt[] }) {
       escalations: [],
       finalModelId: cheapModel().id,
       totalCost: 0.02,
+      overspend: null,
       score: new OutcomeRecorder().score(signals),
       signals,
       question: null,
@@ -144,6 +147,33 @@ function record(run: Partial<RunResult> & { attempts: readonly RunAttempt[] }) {
 
   return captured;
 }
+
+describe('the audit records the decision that was made', () => {
+  it('takes budgetExceeded from the decision, not from exclusion text', () => {
+    // The flag was rebuilt by searching every exclusion reason for the word
+    // "budget". Those describe candidates that were hard-excluded, so a
+    // selection that knowingly went over budget -- the `allow-fallback` case,
+    // the only one that can -- was stored as within budget. An audit that
+    // disagrees with the run it audits is worse than no audit: it is the field
+    // a reader would consult to find exactly this.
+    const decision = new RoutingEngine(new ModelRegistry(MODELS)).route({
+      features: featuresFor(TASK),
+      policy: policy(),
+    });
+
+    const captured = record({
+      attempts: [runAttempt()],
+      decision: { ...decision, budgetExceeded: true, excluded: [] },
+    });
+
+    expect(captured.routing[0]?.budgetExceeded).toBe(true);
+  });
+
+  it('records a decision within budget as within budget', () => {
+    const captured = record({ attempts: [runAttempt()] });
+    expect(captured.routing[0]?.budgetExceeded).toBe(false);
+  });
+});
 
 describe('an attempt is billed for every execution it paid for', () => {
   it('carries usage from the retried execution, not just the last', async () => {
@@ -337,6 +367,7 @@ describe('the outcome record carries the runner’s own figures', () => {
         requestId: 'accounting',
         outcome: 'failed',
         decision,
+        overspend: null,
         attempts: [runAttempt({ succeeded: false, failureType: 'ENVIRONMENT_FAILURE' })],
         escalations: [],
         finalModelId: cheapModel().id,

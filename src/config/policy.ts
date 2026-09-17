@@ -38,15 +38,26 @@ export function toRoutingPolicy(config: RoutePilotConfig): RoutingPolicy {
  * `budgets.request` maps to `maxTotalCost`, because a request budget that
  * bounded model selection but not the spend across retries and escalations
  * would not be a budget.
+ *
+ * @param effectiveRequestBudget The budget the route was actually decided
+ *   under, when it differs from the configured one. `--budget` is applied as a
+ *   routing policy override, so reading the configuration here meant the flag
+ *   chose the model and the file governed the spending: `--budget 0.10` against
+ *   a configured `1.00` routed as though the limit were ten cents and then let
+ *   the run spend a pound. One decision, one limit.
  */
-export function toEscalationLimits(config: RoutePilotConfig): EscalationLimits {
+export function toEscalationLimits(
+  config: RoutePilotConfig,
+  effectiveRequestBudget?: number,
+): EscalationLimits {
   const { routing, budgets } = config;
+  const requestBudget = effectiveRequestBudget ?? budgets.request;
 
   return {
     maxEscalationsPerTask: routing.maxEscalationsPerTask,
     maxRetriesPerModel: routing.maxRetriesPerModel,
     // Absent means unlimited at this scope, never zero.
-    ...(budgets.request === undefined ? {} : { maxTotalCost: budgets.request }),
+    ...(requestBudget === undefined ? {} : { maxTotalCost: requestBudget }),
     ...(routing.maxExecutionTimeMs === undefined
       ? {}
       : { maxExecutionTimeMs: routing.maxExecutionTimeMs }),

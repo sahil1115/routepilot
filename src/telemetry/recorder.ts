@@ -258,7 +258,12 @@ function routingRecord(input: RecordRunInput, at: number): RoutingRecord {
     maxRisk: policy.maxRisk,
     requestBudget: policy.requestBudget ?? null,
     currency: policy.currency,
-    budgetExceeded: decision.excluded.some((entry) => entry.reason.includes('budget')),
+    // The decision's own flag, not a guess reconstructed from the text of its
+    // exclusion reasons. Those describe candidates that were *hard-excluded*,
+    // so a selection that knowingly went over budget under `allow-fallback`
+    // recorded `false` -- the audit disagreeing with the run it audits, on the
+    // one field a reader would consult to find overspending.
+    budgetExceeded: decision.budgetExceeded,
     candidateCount: decision.evaluations.length,
     excludedCount: decision.excluded.length,
     decidedAt: at,

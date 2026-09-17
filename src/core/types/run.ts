@@ -272,6 +272,17 @@ export interface RunResult {
   readonly finalModelId: string | null;
   readonly totalCost: number;
   /**
+   * The spending limit and what was actually spent, when the run went past it.
+   *
+   * `null` when it did not, or when no limit was set. RoutePilot bounds what it
+   * *starts*: an attempt is refused when its projection would take the total
+   * past the limit, but an agent already running cannot be stopped mid-task, so
+   * a single attempt that costs more than projected can still overshoot. That
+   * is a property of driving another tool, not something to hide -- so it is
+   * reported rather than discovered on an invoice.
+   */
+  readonly overspend: { readonly limit: number; readonly total: number } | null;
+  /**
    * The multi-dimensional score, or `null` when nothing was evaluated.
    *
    * `null` is not zero: a task nobody validated has an unknown result.

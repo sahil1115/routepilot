@@ -252,7 +252,10 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     // cap on total spend across retries and escalations. Without these the
     // runner used built-in defaults and the budget bounded selection only.
     limits: {
-      ...toEscalationLimits(config),
+      // The budget the route was decided under, not the one in the file. They
+      // differ whenever `--budget` was passed, and the run must be governed by
+      // the same number that chose the model.
+      ...toEscalationLimits(config, route.decision.policy.requestBudget),
       ...(options.forceEscalation === 'provider-failure' ? { maxRetriesPerModel: 0 } : {}),
     },
     ...(learned === undefined ? {} : { learned }),
@@ -568,6 +571,18 @@ function outcomeSection(
         (overspend.permittedBy === 'policy'
           ? 'budgets.onExceeded is "allow-fallback"'
           : '--allow-over-budget was passed'),
+    ]);
+  }
+  // What was spent against the limit, after the fact. The line above is about
+  // a choice RoutePilot made knowingly before starting; this one is about an
+  // attempt that cost more than it was projected to, which no projection can
+  // prevent once an agent is running.
+  if (run.overspend !== null) {
+    entries.push([
+      'spent over limit',
+      `${money(run.overspend.total, currency)} against a limit of ` +
+        `${money(run.overspend.limit, currency)}. RoutePilot refuses to *start* an attempt ` +
+        'projected past the limit; it cannot stop one already running.',
     ]);
   }
   // Only present when the run stopped to ask something (spec section 30).

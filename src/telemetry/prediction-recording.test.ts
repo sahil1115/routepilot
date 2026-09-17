@@ -104,6 +104,7 @@ function finishedRun(overrides: Partial<TaskOutcome> = {}): RunResult {
     requestId: 'prediction-recording',
     outcome: 'succeeded',
     decision: chosen,
+    overspend: null,
     attempts: [],
     escalations: [],
     finalModelId: modelId,

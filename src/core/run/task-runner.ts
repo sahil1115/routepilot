@@ -237,6 +237,7 @@ export class TaskRunner {
 
       const attempt = await this.#attempt(
         request,
+        decision,
         model,
         handoff,
         viaEscalation,
@@ -306,7 +307,7 @@ export class TaskRunner {
       // attempt that lands over it, and across retries and escalations a request
       // budget would then bound nothing. Projecting the next attempt closes
       // that gap without touching the engine's own rules.
-      const unaffordable = this.#unaffordable(next.targetModelId, totalCost, request);
+      const unaffordable = this.#unaffordable(next.targetModelId, totalCost, request, decision);
       if (unaffordable !== null) {
         escalations.push({
           action: 'stop',
@@ -377,6 +378,7 @@ export class TaskRunner {
   /** One execution, monitored, validated and classified. */
   async #attempt(
     request: RunRequest,
+    decision: RoutingDecision,
     model: ModelSpec,
     handoff: ContextHandoff | null,
     viaEscalation: boolean,
@@ -481,7 +483,7 @@ export class TaskRunner {
     const durationMs = this.#clock.now() - startedAt;
     const struggle = this.#struggle.assess(signals);
 
-    const estimatedCost = this.#estimate(model, request);
+    const estimatedCost = this.#estimate(model, request, decision);
     // Across every execution the adapter made, not just the last. A retried
     // attempt spends tokens on each run, and pricing only the final result
     // billed a retry as though it had been a first-time success.
@@ -506,7 +508,7 @@ export class TaskRunner {
         failureReason: completed ? null : classification.reason,
         adapterErrorSummary: outcome.result.errorSummary ?? null,
         estimatedCost,
-        cost: this.#cost(model, aggregate, request),
+        cost: this.#cost(model, aggregate, estimatedCost),
         attemptAttribution,
         taskAttribution,
         acceptanceResults: (validation?.results ?? [])
@@ -623,7 +625,7 @@ export class TaskRunner {
    * router expected to spend and an actual is what was spent, and only the
    * second belongs in a total shown to a user.
    */
-  #cost(model: ModelSpec, usage: AggregatedUsage | undefined, request: RunRequest): number {
+  #cost(model: ModelSpec, usage: AggregatedUsage | undefined, estimate: number): number {
     const totals = usage?.totals ?? null;
     const measured =
       totals === null
@@ -650,11 +652,27 @@ export class TaskRunner {
     // never got far enough to say so, or reported no executions at all.
     const assumed = unreported === 0 && totals === null ? 1 : unreported;
 
-    return measured + assumed * this.#estimate(model, request);
+    return measured + assumed * estimate;
   }
 
-  /** What one attempt on this model is expected to cost, before it runs. */
-  #estimate(model: ModelSpec, request: RunRequest): number {
+  /**
+   * What one attempt on this model is expected to cost, before it runs.
+   *
+   * The router's own projection is preferred, because it is the *corrected*
+   * one: where measured spend has repriced a model, `cost.initial` carries that
+   * correction and raw token pricing does not. Pricing the tokens again here
+   * meant the budget check that decides whether to start another attempt used a
+   * figure the router had already established was too low -- by 4x on real
+   * traffic -- while the same run's routing used the corrected one.
+   *
+   * Falling back to raw pricing covers a model the router never evaluated,
+   * which is the only case where there is nothing better to use.
+   */
+  #estimate(model: ModelSpec, request: RunRequest, decision?: RoutingDecision): number {
+    const projected = decision?.evaluations.find((candidate) => candidate.modelId === model.id)
+      ?.cost.initial;
+    if (projected !== undefined) return projected;
+
     return priceModelTokens(model, {
       inputTokens: request.features.context.estimatedInputTokens,
       outputTokens: request.features.context.estimatedOutputTokens,
@@ -672,6 +690,7 @@ export class TaskRunner {
     targetModelId: string | null,
     totalCost: number,
     request: RunRequest,
+    decision: RoutingDecision,
   ): string | null {
     const cap = this.#limits.maxTotalCost;
     if (cap === undefined || targetModelId === null) return null;
@@ -679,7 +698,7 @@ export class TaskRunner {
     const target = this.#models.get(targetModelId);
     if (target === undefined) return null;
 
-    const next = this.#estimate(target, request);
+    const next = this.#estimate(target, request, decision);
     const projected = totalCost + next;
     if (projected <= cap) return null;
 
@@ -724,6 +743,7 @@ export class TaskRunner {
       escalations: [],
       finalModelId: null,
       totalCost: 0,
+      overspend: null,
       // Nothing ran, so nothing was evaluated. `null`, not a zero score.
       score: null,
       attributable: null,
@@ -774,6 +794,11 @@ export class TaskRunner {
       escalations,
       finalModelId: last?.modelId ?? null,
       totalCost,
+      // Checked after the fact as well as before it. The projection refuses an
+      // attempt that would not fit; nothing can stop one already running from
+      // costing more than expected, and staying quiet about that would leave
+      // the invoice to say it instead.
+      overspend: this.#overspend(totalCost),
       score,
       // The last attempt's view of the whole task: every attempt compares
       // against the same task baseline, so the latest one carries the net
@@ -790,6 +815,13 @@ export class TaskRunner {
       question: end.question ?? null,
       reason: end.reason,
     };
+  }
+
+  /** What was spent against the limit, when the limit was passed. */
+  #overspend(totalCost: number): { limit: number; total: number } | null {
+    const limit = this.#limits.maxTotalCost;
+    if (limit === undefined || totalCost <= limit) return null;
+    return { limit, total: totalCost };
   }
 
   /** Build the outcome record the score is computed from. */
