@@ -183,7 +183,16 @@ export function claudeSuccessTranscript(): string[] {
       is_error: false,
       result: 'Done.',
       session_id: 'abc',
-      usage: { input_tokens: 1200, output_tokens: 340, cache_read_input_tokens: 800 },
+      // Shaped like a real Claude Code result: ordinary input is small beside
+      // the cached context, reads and writes are both reported, and the CLI
+      // states its own cost. All four are distinct quantities.
+      usage: {
+        input_tokens: 1200,
+        output_tokens: 340,
+        cache_read_input_tokens: 800,
+        cache_creation_input_tokens: 500,
+      },
+      total_cost_usd: 0.0123,
     }),
   ];
 }

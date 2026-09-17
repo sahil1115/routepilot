@@ -169,7 +169,7 @@ function normalizeAssistant(event: Record<string, unknown>, now: number): AgentE
     }
   }
 
-  const usage = extractUsage(message['usage']);
+  const usage = extractUsage(message['usage'], message);
   const text = firstText(content);
 
   return {
@@ -213,7 +213,7 @@ function normalizeUser(event: Record<string, unknown>, now: number): AgentEvent 
 function normalizeResultEvent(event: Record<string, unknown>, now: number): AgentEvent {
   const isError = event['is_error'] === true;
   const subtype = asString(event['subtype']);
-  const usage = extractUsage(event['usage']);
+  const usage = extractUsage(event['usage'], event);
 
   if (isError || (subtype !== null && subtype !== 'success')) {
     return {
@@ -246,7 +246,7 @@ export function normalizeClaudeResult(raw: unknown, changedFiles: readonly strin
     };
   }
 
-  const usage = extractUsage(event['usage']);
+  const usage = extractUsage(event['usage'], event);
   const isError = event['is_error'] === true;
   const subtype = asString(event['subtype']);
 
@@ -287,22 +287,39 @@ export function classifySubtype(subtype: string | null): FailureType {
   return 'UNKNOWN';
 }
 
-/** Token usage, when the payload reports it in the documented shape. */
-function extractUsage(raw: unknown): TokenUsage | null {
+/**
+ * Token usage, when the payload reports it in the documented shape.
+ *
+ * Reads, writes and ordinary input are four independent quantities, read
+ * independently. An earlier version took reads *or* writes with `??` and
+ * returned the survivor as a subset of the input count, which discarded a whole
+ * cache-creation figure whenever reads were present — and, with pricing
+ * clamping the subset, discarded nearly all of the cached context besides.
+ *
+ * A payload missing either `input_tokens` or `output_tokens` is reported as no
+ * usage at all rather than filled in with a zero. A fabricated zero would be
+ * indistinguishable from a measurement and would be labelled `reported-usage`
+ * in the reconciliation that corrects future prices.
+ */
+function extractUsage(raw: unknown, event: Record<string, unknown>): TokenUsage | null {
   const usage = asRecord(raw);
   if (usage === null) return null;
 
   const input = asNumber(usage['input_tokens']);
   const output = asNumber(usage['output_tokens']);
-  if (input === null && output === null) return null;
+  if (input === null || output === null) return null;
 
-  const cached =
-    asNumber(usage['cache_read_input_tokens']) ?? asNumber(usage['cache_creation_input_tokens']);
+  const cacheRead = asNumber(usage['cache_read_input_tokens']);
+  const cacheWrite = asNumber(usage['cache_creation_input_tokens']);
+  // The CLI's own figure for the run. Recorded as a cross-check, never billed.
+  const reportedCost = asNumber(event['total_cost_usd']);
 
   return {
-    inputTokens: input ?? 0,
-    outputTokens: output ?? 0,
-    ...(cached === null ? {} : { cachedInputTokens: cached }),
+    inputTokens: input,
+    outputTokens: output,
+    ...(cacheRead === null ? {} : { cacheReadTokens: cacheRead }),
+    ...(cacheWrite === null ? {} : { cacheWriteTokens: cacheWrite }),
+    ...(reportedCost === null ? {} : { reportedCost }),
   };
 }
 

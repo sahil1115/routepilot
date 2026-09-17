@@ -94,6 +94,15 @@ export interface ModelPricing {
    * does not assume a discount it has not been told about.
    */
   readonly cachedInputPerMillion?: number | undefined;
+  /**
+   * Cost per 1,000,000 input tokens written into a provider-side cache.
+   *
+   * When absent, cache writes are billed at the full input rate. Providers
+   * usually charge a *premium* for them — a quarter again as much is typical —
+   * so an absent rate under-prices rather than over-prices, and the explanation
+   * says so rather than implying the figure is complete.
+   */
+  readonly cacheWritePerMillion?: number | undefined;
   /** ISO 4217 currency code. */
   readonly currency: string;
   /**

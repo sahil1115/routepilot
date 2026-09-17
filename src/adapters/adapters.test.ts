@@ -287,7 +287,12 @@ describe('Claude Code adapter', () => {
     expect(result.status).toBe('completed');
     expect(result.usage?.inputTokens).toBe(1200);
     expect(result.usage?.outputTokens).toBe(340);
-    expect(result.usage?.cachedInputTokens).toBe(800);
+    // Reads and writes both survive. An earlier normaliser took one *or* the
+    // other with `??`, so a result reporting both lost the write entirely.
+    expect(result.usage?.cacheReadTokens).toBe(800);
+    expect(result.usage?.cacheWriteTokens).toBe(500);
+    // The CLI's own figure, kept as a cross-check and never billed from.
+    expect(result.usage?.reportedCost).toBe(0.0123);
   });
 
   it('reports a failure result without blaming the model', async () => {

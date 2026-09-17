@@ -97,7 +97,9 @@ function aggregateUsage(attempts: readonly AttemptRecord[]): AggregatedUsage {
   let reported = 0;
   let inputTokens = 0;
   let outputTokens = 0;
-  let cachedInputTokens: number | undefined;
+  let cacheReadTokens: number | undefined;
+  let cacheWriteTokens: number | undefined;
+  let reportedCost: number | undefined;
 
   for (const attempt of attempts) {
     const usage = attempt.result.usage;
@@ -106,10 +108,17 @@ function aggregateUsage(attempts: readonly AttemptRecord[]): AggregatedUsage {
     reported += 1;
     inputTokens += usage.inputTokens;
     outputTokens += usage.outputTokens;
-    // Kept only when something actually reported it, so an absent figure stays
-    // absent rather than becoming a reported zero.
-    if (usage.cachedInputTokens !== undefined) {
-      cachedInputTokens = (cachedInputTokens ?? 0) + usage.cachedInputTokens;
+    // Each is kept only when something actually reported it, so an absent
+    // figure stays absent rather than becoming a reported zero. Reads and
+    // writes accumulate separately: they are billed at different rates.
+    if (usage.cacheReadTokens !== undefined) {
+      cacheReadTokens = (cacheReadTokens ?? 0) + usage.cacheReadTokens;
+    }
+    if (usage.cacheWriteTokens !== undefined) {
+      cacheWriteTokens = (cacheWriteTokens ?? 0) + usage.cacheWriteTokens;
+    }
+    if (usage.reportedCost !== undefined) {
+      reportedCost = (reportedCost ?? 0) + usage.reportedCost;
     }
   }
 
@@ -119,7 +128,9 @@ function aggregateUsage(attempts: readonly AttemptRecord[]): AggregatedUsage {
       : {
           inputTokens,
           outputTokens,
-          ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+          ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+          ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+          ...(reportedCost === undefined ? {} : { reportedCost }),
         };
 
   return { totals, executions: attempts.length, reported };

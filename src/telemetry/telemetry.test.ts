@@ -132,7 +132,9 @@ function attempt(overrides: Partial<ExecutionAttemptRecord> = {}): ExecutionAtte
     costSource: 'reported-usage',
     inputTokens: 20_000,
     outputTokens: 3_800,
-    cachedInputTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    reportedCost: null,
     toolCalls: 4,
     toolFailures: 1,
     filesChanged: 2,
@@ -251,7 +253,9 @@ describe('persistence', () => {
         costSource: 'estimate',
         inputTokens: null,
         outputTokens: null,
-        cachedInputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        reportedCost: null,
       }),
     );
 

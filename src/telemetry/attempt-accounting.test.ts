@@ -184,6 +184,52 @@ describe('an attempt is billed for every execution it paid for', () => {
     expect(outcome.usage?.totals).toEqual({ inputTokens: 1_000, outputTokens: 100 });
   });
 
+  it('sums cache reads and writes separately across executions', async () => {
+    // Two executions that both report. Reads and writes are billed at
+    // different rates, so pooling them into one figure -- which is what the
+    // adapter used to do before this was split -- makes the total wrong in a
+    // direction nothing can recover.
+    const registry = new AgentRegistry();
+    registry.register(
+      new FakeAgentAdapter({
+        script: {
+          failuresBeforeSuccess: 1,
+          failureUsage: { inputTokens: 40, outputTokens: 5, cacheReadTokens: 1_000 },
+          result: {
+            status: 'completed',
+            changedFiles: ['src/a.ts'],
+            usage: {
+              inputTokens: 60,
+              outputTokens: 95,
+              cacheReadTokens: 9_000,
+              cacheWriteTokens: 2_000,
+            },
+          },
+        },
+      }),
+    );
+
+    const outcome = await new RegistryExecutor(registry).execute(
+      {
+        requestId: 'retry-cache',
+        prompt: TASK,
+        workspaceRoot: '/workspace',
+        taskType: 'refactoring',
+        requiredCapabilities: {},
+        estimatedContextTokens: 1_000,
+      },
+      cheapModel(),
+    );
+
+    expect(outcome.usage?.reported).toBe(2);
+    expect(outcome.usage?.totals).toEqual({
+      inputTokens: 100,
+      outputTokens: 100,
+      cacheReadTokens: 10_000,
+      cacheWriteTokens: 2_000,
+    });
+  });
+
   it('never counts an unreported execution as zero tokens', async () => {
     // A free call is a claim, not a default. An adapter that reports nothing
     // leaves the total null so the estimate is used instead.

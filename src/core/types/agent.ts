@@ -83,10 +83,31 @@ export type AgentEventKind = (typeof AGENT_EVENT_KINDS)[number];
 
 /** Token usage reported by an agent or provider. */
 export interface TokenUsage {
+  /**
+   * Ordinary input tokens, billed at the full input rate.
+   *
+   * These are **not** a total. Providers report cache reads and cache writes as
+   * separate quantities beside this one, and an earlier version of this type
+   * treated the cached figure as a subset of `inputTokens` — which capped tens
+   * of thousands of cached tokens at whatever small number of ordinary input
+   * tokens a request happened to use, and priced the rest at nothing. Every
+   * cost RoutePilot measured before 2026-09-18 is an undercount because of it.
+   */
   readonly inputTokens: number;
   readonly outputTokens: number;
   /** Input tokens served from a provider-side cache, when reported. */
-  readonly cachedInputTokens?: number;
+  readonly cacheReadTokens?: number;
+  /** Input tokens written into a provider-side cache, when reported. */
+  readonly cacheWriteTokens?: number;
+  /**
+   * The cost the agent itself reported for this execution, when it does.
+   *
+   * Kept as an independent cross-check on RoutePilot's own arithmetic, and
+   * never billed from: it is the tool's figure, computed from prices RoutePilot
+   * cannot see, and trusting it would replace one unverified number with
+   * another. `scripts/verify-run-loop.mjs` compares the two on real runs.
+   */
+  readonly reportedCost?: number;
 }
 
 /**

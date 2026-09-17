@@ -312,7 +312,9 @@ function attemptRecord(
     // zero, which would fabricate a free call and corrupt reconciliation.
     inputTokens: attempt.usage?.inputTokens ?? null,
     outputTokens: attempt.usage?.outputTokens ?? null,
-    cachedInputTokens: attempt.usage?.cachedInputTokens ?? null,
+    cacheReadTokens: attempt.usage?.cacheReadTokens ?? null,
+    cacheWriteTokens: attempt.usage?.cacheWriteTokens ?? null,
+    reportedCost: attempt.usage?.reportedCost ?? null,
     toolCalls: attempt.toolCalls,
     toolFailures: attempt.toolFailures,
     filesChanged: attempt.changedFiles.length,

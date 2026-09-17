@@ -358,7 +358,57 @@ export const MIGRATIONS: readonly Migration[] = [
          ON run_assessment (learning_eligibility, recorded_at)`,
     ],
   },
+  {
+    version: 9,
+    description:
+      'cache tokens priced separately, and the accounting generation that produced a row',
+    statements: [
+      // A side table, on the precedent migration 7 set: `ALTER TABLE ADD
+      // COLUMN` is not idempotent in SQLite, and every migration here must
+      // survive being applied twice.
+      //
+      // Cache reads and writes are their own quantities. Until now a single
+      // `cached_input_tokens` column on `attempts` held whichever of the two an
+      // adapter happened to report, and pricing treated it as a subset of the
+      // input count -- so an execution reporting tens of thousands of cached
+      // tokens beside a few dozen ordinary ones was billed for the few dozen.
+      // That column keeps its rows: they are real observations of a figure that
+      // no longer has a single meaning, and rewriting them would invent
+      // precision they never had.
+      //
+      // `usage_accounting` is the generation of the arithmetic that produced
+      // the row. An attempt recorded before this migration has no row at all,
+      // which is the honest answer to "under which rules was this measured" --
+      // where a defaulted column would have to guess. `reported_cost` is what
+      // the agent itself said the execution cost: an independent cross-check on
+      // RoutePilot's own figure, never billed from.
+      `CREATE TABLE IF NOT EXISTS attempt_usage (
+        request_id TEXT NOT NULL,
+        attempt_index INTEGER NOT NULL,
+        cache_read_tokens INTEGER,
+        cache_write_tokens INTEGER,
+        reported_cost REAL,
+        usage_accounting INTEGER NOT NULL,
+        PRIMARY KEY (request_id, attempt_index)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_attempt_usage_accounting
+         ON attempt_usage (usage_accounting)`,
+    ],
+  },
 ];
+
+/**
+ * Which generation of the token accounting a cost measurement came from.
+ *
+ * Bumped when a change makes previously recorded costs incomparable with new
+ * ones. Generation 1 priced cached input as a subset of ordinary input and so
+ * undercounted every execution that used a cache; generation 2 prices reads,
+ * writes and ordinary input separately. `costReconciliation` reads the current
+ * generation only, because correcting a price with a measurement taken under
+ * different arithmetic is not a correction. An attempt with no `attempt_usage`
+ * row predates the stamp and is excluded for the same reason.
+ */
+export const USAGE_ACCOUNTING_VERSION = 2;
 
 /**
  * Which generation of the attribution rules a stored assessment came from.

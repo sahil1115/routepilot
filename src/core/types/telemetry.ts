@@ -111,7 +111,17 @@ export interface ExecutionAttemptRecord {
   readonly costSource: 'reported-usage' | 'partial-usage' | 'estimate';
   readonly inputTokens: number | null;
   readonly outputTokens: number | null;
-  readonly cachedInputTokens: number | null;
+  /** Cache reads and writes, separately: they are billed at different rates. */
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
+  /**
+   * What the agent itself said the execution cost, when it says.
+   *
+   * Stored beside RoutePilot's own figure rather than in place of it. The two
+   * disagreeing is what exposes an accounting defect; replacing one with the
+   * other would hide exactly that.
+   */
+  readonly reportedCost: number | null;
   readonly toolCalls: number;
   readonly toolFailures: number;
   readonly filesChanged: number;

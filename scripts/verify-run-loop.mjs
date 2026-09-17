@@ -290,6 +290,71 @@ await check(
   },
 );
 
+await check(
+  'the cost RoutePilot computed agrees with the agent’s own figure',
+  ['usage normalisation', 'pricing', 'cost accounting'],
+  () => {
+    // The check that would have caught the cached-token defect. RoutePilot
+    // prices the tokens itself; Claude Code reports `total_cost_usd` for the
+    // same execution. Both can be wrong, but they are wrong independently, and
+    // the old arithmetic put them orders of magnitude apart -- it priced tens
+    // of thousands of cached tokens as a few dozen.
+    //
+    // Not a proof of the provider's invoice. It is the CLI's own arithmetic,
+    // from prices RoutePilot cannot see, which is why a gap is reported rather
+    // than either figure being adopted.
+    const attempts = executed?.result.run?.attempts ?? [];
+    const priced = attempts
+      .map((attempt) => ({
+        modelId: attempt.modelId,
+        computed: attempt.cost,
+        // `RunAttempt.usage` is the summed total for the attempt, not the
+        // aggregate wrapper the executor returns.
+        reported: attempt.usage?.reportedCost,
+        input: attempt.usage?.inputTokens,
+        read: attempt.usage?.cacheReadTokens,
+        write: attempt.usage?.cacheWriteTokens,
+      }))
+      .filter((row) => typeof row.reported === 'number' && row.reported > 0);
+
+    if (priced.length === 0) {
+      // Reported as a failure, not skipped: the cross-check existing but never
+      // running is how a defect like this survives a green suite.
+      return Promise.resolve({
+        passed: false,
+        detail:
+          'no attempt reported a cost to compare against ' +
+          `(${String(attempts.length)} attempt(s); the CLI reports total_cost_usd on success)`,
+      });
+    }
+
+    const rows = priced.map((row) => {
+      const ratio = row.computed / row.reported;
+      return {
+        ...row,
+        ratio,
+        // Wide on purpose: RoutePilot prices from a configured table typed by a
+        // human, so a real gap in those prices should not fail the loop. What
+        // this catches is an order-of-magnitude disagreement.
+        ok: ratio >= 0.5 && ratio <= 2,
+      };
+    });
+
+    return Promise.resolve({
+      passed: rows.every((row) => row.ok),
+      detail: rows
+        .map(
+          (row) =>
+            `${row.modelId}: computed ${row.computed.toFixed(4)} vs reported ` +
+            `${Number(row.reported).toFixed(4)} (ratio ${row.ratio.toFixed(2)}); ` +
+            `tokens in=${String(row.input)} cacheRead=${String(row.read)} ` +
+            `cacheWrite=${String(row.write)}`,
+        )
+        .join(' | '),
+    });
+  },
+);
+
 await check('the run reached the telemetry database', ['recording'], () => {
   const store = executed?.store;
   if (store === undefined) return Promise.resolve({ passed: false, detail: 'no store was opened' });

@@ -43,6 +43,7 @@ const pricingSchema = z.strictObject({
   inputPerMillion: nonNegativeAmount,
   outputPerMillion: nonNegativeAmount,
   cachedInputPerMillion: nonNegativeAmount.optional(),
+  cacheWritePerMillion: nonNegativeAmount.optional(),
   currency: currencyCode.default('USD'),
   verifiedAt: isoDate.optional(),
 });

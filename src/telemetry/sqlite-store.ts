@@ -48,7 +48,7 @@ import type { ShadowRecord, ShadowStore } from '../core/types/shadow.js';
 import type { TaskScope } from '../core/types/features.js';
 import type { TaskType } from '../core/types/task.js';
 import { redactPath, redactSummary } from './redaction.js';
-import { CURRENT_SCHEMA_VERSION, MIGRATIONS } from './schema.js';
+import { CURRENT_SCHEMA_VERSION, MIGRATIONS, USAGE_ACCOUNTING_VERSION } from './schema.js';
 
 /**
  * Tables `statistics()` may count.
@@ -311,8 +311,24 @@ export class SqliteTelemetryStore
 
   recordAttempt(record: ExecutionAttemptRecord): void {
     this.#write('attempt', () => {
+      // Columns are named rather than positional: a positional VALUES list
+      // silently writes the wrong column the moment a table grows.
+      //
+      // `cached_input_tokens` is written as null from here on. The figure it
+      // used to hold was whichever cache count an adapter reported, priced as
+      // though it were part of the input; the two real quantities now live in
+      // `attempt_usage`, and filling this column with one of them would make
+      // old and new rows look comparable when they are not.
       this.#db
-        .prepare(`INSERT OR REPLACE INTO attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .prepare(
+          `INSERT OR REPLACE INTO attempts (
+             request_id, attempt_index, model_id, provider_id, adapter_id,
+             started_at, duration_ms, status, failure_type, error_summary,
+             cost, input_tokens, output_tokens, cached_input_tokens,
+             tool_calls, tool_failures, files_changed, struggle_score,
+             model_attributable_struggle
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
         .run(
           record.requestId,
           record.attemptIndex,
@@ -328,7 +344,7 @@ export class SqliteTelemetryStore
           record.cost,
           record.inputTokens,
           record.outputTokens,
-          record.cachedInputTokens,
+          null,
           record.toolCalls,
           record.toolFailures,
           record.filesChanged,
@@ -336,13 +352,35 @@ export class SqliteTelemetryStore
           record.modelAttributableStruggle,
         );
       this.#db
-        .prepare(`INSERT OR REPLACE INTO attempt_cost_reconciliation VALUES (?,?,?,?,?)`)
+        .prepare(
+          `INSERT OR REPLACE INTO attempt_cost_reconciliation (
+             request_id, attempt_index, model_id, estimated_cost, cost_source
+           ) VALUES (?,?,?,?,?)`,
+        )
         .run(
           record.requestId,
           record.attemptIndex,
           record.modelId,
           record.estimatedCost,
           record.costSource,
+        );
+      this.#db
+        .prepare(
+          `INSERT OR REPLACE INTO attempt_usage (
+             request_id, attempt_index, cache_read_tokens, cache_write_tokens,
+             reported_cost, usage_accounting
+           ) VALUES (?,?,?,?,?,?)`,
+        )
+        .run(
+          record.requestId,
+          record.attemptIndex,
+          record.cacheReadTokens,
+          record.cacheWriteTokens,
+          record.reportedCost,
+          // Stamped by the build that measured it, never defaulted in SQL: a
+          // row whose generation is assumed is a row that can silently rejoin
+          // the calibration pool after the arithmetic beneath it changed.
+          USAGE_ACCOUNTING_VERSION,
         );
     });
   }
@@ -486,7 +524,15 @@ export class SqliteTelemetryStore
            JOIN attempts
              ON attempts.request_id = reconciliation.request_id
             AND attempts.attempt_index = reconciliation.attempt_index
+           -- An INNER join, deliberately: an attempt with no usage row was
+           -- measured before the accounting was stamped, under arithmetic that
+           -- undercounted cached tokens, and cannot be compared with one
+           -- measured since.
+           JOIN attempt_usage AS usage
+             ON usage.request_id = reconciliation.request_id
+            AND usage.attempt_index = reconciliation.attempt_index
           WHERE reconciliation.cost_source = 'reported-usage'
+            AND usage.usage_accounting = ${String(USAGE_ACCOUNTING_VERSION)}
             AND reconciliation.estimated_cost > 0
           GROUP BY reconciliation.model_id
           ORDER BY reconciliation.model_id ASC`,

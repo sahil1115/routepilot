@@ -19,6 +19,7 @@ import type {
   AgentSession,
   AgentStatus,
   AgentSupportDecision,
+  TokenUsage,
 } from '../../core/types/agent.js';
 import type { ModelSpec } from '../../core/types/model.js';
 
@@ -36,6 +37,15 @@ export interface FakeScript {
   readonly unavailable?: string | undefined;
   /** Fail this many times before succeeding, for retry tests. */
   readonly failuresBeforeSuccess?: number | undefined;
+  /**
+   * Usage a scripted failure reports.
+   *
+   * A failed execution that still reports its tokens is the real shape: the
+   * provider billed for the work before the call failed. Without this, every
+   * retry fixture has exactly one reporting execution, which is why nothing
+   * caught aggregation dropping a second one.
+   */
+  readonly failureUsage?: TokenUsage | undefined;
 }
 
 /** Options for {@link FakeAgentAdapter}. */
@@ -155,6 +165,7 @@ export class FakeAgentAdapter implements AgentAdapter {
           changedFiles: [],
           failureType: 'PROVIDER_FAILURE',
           errorSummary: `scripted failure ${String(this.#attempts)}`,
+          ...(script.failureUsage === undefined ? {} : { usage: script.failureUsage }),
         };
       }
 

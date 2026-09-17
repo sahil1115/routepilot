@@ -65,7 +65,8 @@ is, what it can do, and how good it is believed to be at each kind of work.
   "pricing": {
     "inputPerMillion": 3,
     "outputPerMillion": 15,
-    "cachedInputPerMillion": 0.3, // optional; no discount is assumed without it
+    "cachedInputPerMillion": 0.3, // cache reads; no discount assumed without it
+    "cacheWritePerMillion": 3.75, // cache writes; full input rate without it
     "currency": "USD",
   },
   "capabilities": {
@@ -83,6 +84,26 @@ is, what it can do, and how good it is believed to be at each kind of work.
   },
 }
 ```
+
+### Four token quantities, not two
+
+Ordinary input, cache reads, cache writes and output are billed **separately and
+additively**. An agent run carries a large cached context beside a handful of
+ordinary input tokens, so the cached figures usually dominate the bill.
+
+Until 2026-09-18 RoutePilot treated the cached count as a _subset_ of
+`inputTokens` and capped it there, which priced almost all of a cached context
+at nothing — see [limitation 7](../README.md#limitations).
+
+Where a rate is missing, the full input rate applies:
+
+- **no `cachedInputPerMillion`** over-prices reads, which are usually cheaper
+- **no `cacheWritePerMillion`** under-prices writes, which are usually dearer
+
+Neither is guessed at. The cache rates in `config/routepilot.example.json` are
+derived from the providers' published ratios — reads at a tenth of input, writes
+at 1.25x — applied to prices a human typed. Like every other number in that
+file, they are unverified against a bill; check them before relying on them.
 
 ### Priors are judgements, not measurements
 
@@ -387,6 +408,13 @@ ever lower a price.
   at all; counting those would compare a number with itself and drag every
   factor toward 1.
 - **Exceed `maxFactor`**, or produce a zero or negative price from corrupt data.
+- **Mix measurements taken under different accounting.** Every measurement is
+  stamped with the generation of the token arithmetic that produced it, and only
+  the current generation is read. Attempts recorded before 2026-09-18 priced a
+  cached context as though it were nearly free, so they are excluded rather than
+  rewritten — the separate token counts needed to repair them were never stored.
+  A database from an earlier version keeps its history and starts gathering
+  comparable measurements from the next run.
 
 A correction that moved a decision is named in `routepilot route --explain`, so
 a projection that differs from your price table says why.

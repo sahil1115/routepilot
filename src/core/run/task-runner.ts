@@ -631,9 +631,12 @@ export class TaskRunner {
         : priceModelTokens(model, {
             inputTokens: totals.inputTokens,
             outputTokens: totals.outputTokens,
-            ...(totals.cachedInputTokens === undefined
+            ...(totals.cacheReadTokens === undefined
               ? {}
-              : { cachedInputTokens: totals.cachedInputTokens }),
+              : { cacheReadTokens: totals.cacheReadTokens }),
+            ...(totals.cacheWriteTokens === undefined
+              ? {}
+              : { cacheWriteTokens: totals.cacheWriteTokens }),
           }).totalCost;
 
     // Executions that reported nothing still spent something. Pricing only what

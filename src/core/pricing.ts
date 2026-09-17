@@ -10,20 +10,33 @@ import type { ModelPricing, ModelSpec } from './types/model.js';
 
 const TOKENS_PER_PRICING_UNIT = 1_000_000;
 
-/** A token count to price. */
+/**
+ * A token count to price.
+ *
+ * The three input quantities are **separate and additive**, as providers report
+ * them. Until 2026-09-18 the cached figure was treated as a subset of
+ * `inputTokens` and clamped to it, so a request reporting 10 ordinary input
+ * tokens and 57,000 cache reads was priced as 10 tokens. That is the single
+ * arithmetic error behind every undercounted cost this project published.
+ */
 export interface TokenUsageEstimate {
+  /** Ordinary input tokens. Never a total, and never inclusive of the below. */
   readonly inputTokens: number;
   readonly outputTokens: number;
-  /** Input tokens expected to be served from a provider-side cache. */
-  readonly cachedInputTokens?: number;
+  /** Input tokens served from a provider-side cache. */
+  readonly cacheReadTokens?: number;
+  /** Input tokens written into a provider-side cache. */
+  readonly cacheWriteTokens?: number;
 }
 
 /** An itemised cost, so that estimates can be explained rather than asserted. */
 export interface CostBreakdown {
-  /** Cost of input tokens billed at the full rate. */
+  /** Cost of ordinary input tokens. */
   readonly inputCost: number;
-  /** Cost of input tokens billed at the cached rate. */
-  readonly cachedInputCost: number;
+  /** Cost of input tokens read from a cache. */
+  readonly cacheReadCost: number;
+  /** Cost of input tokens written to a cache. */
+  readonly cacheWriteCost: number;
   /** Cost of output tokens. */
   readonly outputCost: number;
   /** Sum of the above. */
@@ -35,33 +48,36 @@ export interface CostBreakdown {
 /**
  * Price a token usage estimate against a pricing record.
  *
- * `cachedInputTokens` is treated as a subset of `inputTokens`; the cached
- * portion is billed at `cachedInputPerMillion` when that rate is configured and
- * at the full input rate when it is not. RoutePilot does not assume a cache
- * discount it has not been told about.
+ * Every quantity is billed in addition to the others. Cache reads use
+ * `cachedInputPerMillion` and cache writes `cacheWritePerMillion`; where a rate
+ * is not configured the full input rate applies, because RoutePilot does not
+ * assume a discount it has not been told about. A cache write typically costs
+ * *more* than ordinary input, so an absent write rate under-prices rather than
+ * over-prices — stated in `route --explain` and in CONFIGURATION.md rather than
+ * guessed at.
  *
  * @throws RangeError if any token count is negative or not finite.
  */
 export function priceTokens(pricing: ModelPricing, usage: TokenUsageEstimate): CostBreakdown {
   const inputTokens = requireTokenCount(usage.inputTokens, 'inputTokens');
   const outputTokens = requireTokenCount(usage.outputTokens, 'outputTokens');
-  const cachedRequested = requireTokenCount(usage.cachedInputTokens ?? 0, 'cachedInputTokens');
+  const cacheReadTokens = requireTokenCount(usage.cacheReadTokens ?? 0, 'cacheReadTokens');
+  const cacheWriteTokens = requireTokenCount(usage.cacheWriteTokens ?? 0, 'cacheWriteTokens');
 
-  // The cached portion cannot exceed the total input.
-  const cachedInputTokens = Math.min(cachedRequested, inputTokens);
-  const fullRateInputTokens = inputTokens - cachedInputTokens;
+  const readRate = pricing.cachedInputPerMillion ?? pricing.inputPerMillion;
+  const writeRate = pricing.cacheWritePerMillion ?? pricing.inputPerMillion;
 
-  const cachedRate = pricing.cachedInputPerMillion ?? pricing.inputPerMillion;
-
-  const inputCost = (fullRateInputTokens / TOKENS_PER_PRICING_UNIT) * pricing.inputPerMillion;
-  const cachedInputCost = (cachedInputTokens / TOKENS_PER_PRICING_UNIT) * cachedRate;
+  const inputCost = (inputTokens / TOKENS_PER_PRICING_UNIT) * pricing.inputPerMillion;
+  const cacheReadCost = (cacheReadTokens / TOKENS_PER_PRICING_UNIT) * readRate;
+  const cacheWriteCost = (cacheWriteTokens / TOKENS_PER_PRICING_UNIT) * writeRate;
   const outputCost = (outputTokens / TOKENS_PER_PRICING_UNIT) * pricing.outputPerMillion;
 
   return {
     inputCost,
-    cachedInputCost,
+    cacheReadCost,
+    cacheWriteCost,
     outputCost,
-    totalCost: inputCost + cachedInputCost + outputCost,
+    totalCost: inputCost + cacheReadCost + cacheWriteCost + outputCost,
     currency: pricing.currency,
   };
 }
