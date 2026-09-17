@@ -51,11 +51,16 @@ what it expects to cost.
 >   validation, and the two-model outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1631 tests across 83 files**, and `npm run gate` maps every quality-gate
+> - **1692 tests across 93 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**
 >
+> - **The cost figures published here are being re-measured.** Cached tokens
+>   were priced as part of ordinary input rather than in addition to it until
+>   2026-09-18, so every measured cost this project has quoted is an undercount.
+>   The arithmetic is fixed and cross-checked against the agent's own reported
+>   cost on every real attempt; the figures below have not yet been re-run.
 > - **No real model has yet failed and been escalated away from.** Escalation
 >   has only fired from a synthetic first failure. An attempt to provoke a real
 >   one — a semver ordering task with a strict acceptance check — did not: Haiku
@@ -257,7 +262,10 @@ The ones that would matter most if you were considering using this:
    long or interrupted streams. Every other provider needs its own
    `ProviderProtocol`, and none ships.
 4. **`session`, `daily` and `monthly` budgets are not enforced.** Only `request`
-   is applied.
+   is applied, and it bounds what RoutePilot **starts**: an attempt projected
+   past the limit is refused, but an agent already running cannot be stopped
+   mid-task, so an attempt that costs more than projected can overshoot. A run
+   that finished over its limit says so rather than leaving it to an invoice.
 5. **Learning is inert in practice.** `run --execute` records outcomes and
    trains the router when `learning.enabled` is set, but a learned estimate is
    only used after `learning.minimumTrainingSamples` outcomes for that model —
@@ -302,6 +310,23 @@ The ones that would matter most if you were considering using this:
     The baseline also runs your checks a second time, with whatever side effects
     they have — see
     [SECURITY.md](docs/SECURITY.md#baseline-validation-runs-your-commands-a-second-time).
+11. **Changed files are observed through git, or not at all.** RoutePilot
+    compares `git status --porcelain` before and after each attempt, because an
+    agent's own list misses anything it edited through a shell command. In a
+    workspace that is not a git repository that comparison is unavailable, and
+    the run falls back to the agent's account — which can under-report, and the
+    count decides whether validation runs.
+12. **A strict calibration setting never activates learning.**
+    `learning.calibration.requireCalibration` demands proof before learned
+    estimates may be used, and predictions only accumulate while they are being
+    used. The deadlock is real and now visible: until 2026-09-18 an empty
+    history bypassed the setting, so strict mode silently allowed unproven
+    learning. Leave it `false` unless you intend to keep learning off.
+13. **Adapters serve the providers they declare.** Claude Code is given only
+    models whose `providerId` is `anthropic`; anything else is refused before a
+    process starts. Widen it with `agents."claude-code".providers` if your CLI
+    reaches a provider through a gateway. Cursor declares nothing, so it is not
+    restricted — RoutePilot does not know which providers it can reach.
 
 ---
 
