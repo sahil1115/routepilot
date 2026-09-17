@@ -300,6 +300,9 @@ export class TaskRunner {
         totalCost,
         elapsedMs: this.#clock.now() - startedAt,
         eligibleModels: this.#eligible(decision),
+        // What the router projected, so the escalation the runner takes is the
+        // one the router priced.
+        projections: projectionsOf(decision),
       });
 
       // The budget is applied *before* the next attempt, not after. The engine
@@ -988,3 +991,24 @@ function toExecutionAttempt(attempt: RunAttempt): ExecutionAttempt {
 
 /** Re-exported so callers need one import for the run types. */
 export type { FailureType };
+
+/**
+ * The router's own numbers for every candidate it evaluated.
+ *
+ * Escalation is offered these so that run-time target selection ranks on the
+ * same basis as the plan-time projection: learned success probability and the
+ * corrected expected total cost, rather than static priors and a sticker price.
+ */
+function projectionsOf(
+  decision: RoutingDecision,
+): ReadonlyMap<string, { successProbability: number; expectedTotalCost: number }> {
+  return new Map(
+    decision.evaluations.map((candidate) => [
+      candidate.modelId,
+      {
+        successProbability: candidate.successProbability,
+        expectedTotalCost: candidate.cost.expectedTotalToSuccess,
+      },
+    ]),
+  );
+}

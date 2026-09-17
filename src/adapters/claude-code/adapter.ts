@@ -63,6 +63,14 @@ export interface ClaudeCodeAdapterOptions {
    * permission settings on their behalf.
    */
   readonly permissionMode?: string | undefined;
+  /**
+   * Provider ids this adapter may serve.
+   *
+   * Defaults to the provider the CLI talks to on its own credentials. A caller
+   * whose CLI reaches another provider through a gateway can widen it; nothing
+   * widens it implicitly.
+   */
+  readonly providers?: readonly string[] | undefined;
 }
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
@@ -90,6 +98,15 @@ const CAPABILITIES: AgentCapabilities = {
  */
 const WRITING_TOOLS: ReadonlySet<string> = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 
+/**
+ * Providers this CLI can serve.
+ *
+ * Deliberately a declared list rather than an inference: an adapter that cannot
+ * say which providers it reaches should not be guessed at, and one that can
+ * must be held to it.
+ */
+const SERVED_PROVIDERS: ReadonlySet<string> = new Set(['anthropic']);
+
 export class ClaudeCodeAdapter implements AgentAdapter {
   readonly id = 'claude-code';
   readonly displayName = 'Claude Code';
@@ -101,6 +118,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   readonly #now: () => number;
   readonly #newSessionId: () => string;
   readonly #permissionMode: string | undefined;
+  readonly #providers: ReadonlySet<string>;
   readonly #sessions = new Map<string, RunHandle>();
 
   constructor(options: ClaudeCodeAdapterOptions = {}) {
@@ -110,10 +128,27 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#now = options.now ?? (() => Date.now());
     this.#newSessionId = options.newSessionId ?? (() => randomUUID());
     this.#permissionMode = options.permissionMode;
+    // Configurable, because the CLI can be pointed at a gateway that fronts
+    // another provider. Defaulted rather than left open: an adapter that
+    // accepts every provider id is how a fallback changed a label and nothing
+    // else.
+    this.#providers =
+      options.providers === undefined ? SERVED_PROVIDERS : new Set(options.providers);
   }
 
-  canHandle(request: AgentExecutionRequest): AgentSupportDecision {
+  canHandle(request: AgentExecutionRequest, model?: ModelSpec): AgentSupportDecision {
     const required = request.requiredCapabilities;
+
+    // The CLI talks to one provider, on its own credentials. Accepting a model
+    // from another provider would run whatever that provider calls it against
+    // this one -- and a provider fallback would report a change it had not
+    // made. Declared here rather than in the core, which names no vendor.
+    if (model !== undefined && !this.#providers.has(model.providerId)) {
+      return {
+        supported: false,
+        reason: `Claude Code cannot reach provider "${model.providerId}"`,
+      };
+    }
 
     for (const [capability, needed] of Object.entries(required)) {
       if (needed !== true) continue;

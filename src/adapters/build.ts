@@ -70,6 +70,8 @@ const BUILDABLE: readonly ((options: AgentOptions) => AgentAdapter)[] = [
 /** Settings a caller may hand an adapter. Every field is optional. */
 export interface AgentOptions {
   readonly permissionMode?: string | undefined;
+  /** Provider ids this adapter may serve, overriding its own default. */
+  readonly providers?: readonly string[] | undefined;
   readonly timeoutMs?: number | undefined;
   readonly commandArgs?: readonly string[] | undefined;
   readonly command?: string | undefined;

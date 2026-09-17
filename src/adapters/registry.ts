@@ -166,7 +166,19 @@ export class AgentRegistry {
    */
   async select(
     request: AgentExecutionRequest,
-    options: { preferredAdapterId?: string | undefined; allowFallback?: boolean | undefined } = {},
+    options: {
+      preferredAdapterId?: string | undefined;
+      allowFallback?: boolean | undefined;
+      /**
+       * The model to be run, when the caller knows it.
+       *
+       * Selection without it can only ask "can this adapter do this kind of
+       * work", never "can it reach this model" -- which is how provider
+       * fallback could report a different provider while spawning the same CLI
+       * against the same account.
+       */
+      model?: ModelSpec | undefined;
+    } = {},
   ): Promise<AdapterSelection> {
     const rejected: AdapterRejection[] = [];
     const allowFallback = options.allowFallback ?? true;
@@ -187,7 +199,7 @@ export class AgentRegistry {
       restricted ? `${reason} (fallback to another adapter was disabled)` : reason;
 
     for (const adapter of ordered) {
-      const decision = adapter.canHandle(request);
+      const decision = adapter.canHandle(request, options.model);
       if (!decision.supported) {
         rejected.push({
           adapterId: adapter.id,
@@ -229,6 +241,7 @@ export class AgentRegistry {
         ? {}
         : { preferredAdapterId: options.preferredAdapterId }),
       allowFallback,
+      model,
     });
 
     if (selection.adapter === null) {

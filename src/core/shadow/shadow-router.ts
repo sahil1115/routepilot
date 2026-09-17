@@ -29,6 +29,7 @@ import type {
 } from '../types/shadow.js';
 import { LearnedSuccessModel } from '../learning/success-model.js';
 import { EXPLORATION_DISABLED, type ExplorationPolicy } from '../bandit/exploration-gate.js';
+import { CostCalibration } from '../routing/cost-calibration.js';
 import { RoutingEngine, type RoutingRequest } from '../routing/routing-engine.js';
 import { selectBy } from './selection.js';
 
@@ -55,14 +56,20 @@ export class ShadowRouter {
    *   `current` decision is genuinely the live one — an earlier version built
    *   its own engine without it, which meant switching shadow routing on
    *   silently switched the bandit off.
+   * @param calibration Measured-spend correction, for the same reason and after
+   *   the same defect: `routeTask` builds a calibrated engine and then discards
+   *   its decision in favour of `shadow.current`, so with shadow policies
+   *   enabled the live route was priced from the raw configured table. Turning
+   *   on a comparison feature must not change what is actually paid.
    */
   constructor(
     models: ModelRegistry,
     learned: LearnedSuccessModel = new LearnedSuccessModel(),
     exploration: ExplorationPolicy = EXPLORATION_DISABLED,
+    calibration: CostCalibration = new CostCalibration(),
   ) {
     this.#models = models;
-    this.#live = new RoutingEngine(models, learned, exploration);
+    this.#live = new RoutingEngine(models, learned, exploration, calibration);
     // A second engine holding a model that is disabled and empty, and never
     // exploring: a baseline that runs its own experiments is not a baseline.
     // Constructing it here rather than per request keeps the comparison free of

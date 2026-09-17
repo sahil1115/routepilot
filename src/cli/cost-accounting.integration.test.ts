@@ -97,8 +97,12 @@ function transcript(): string[] {
 
 function model(): ModelSpec {
   // Rates chosen so that each quantity is distinguishable in the total: a
-  // single wrong term cannot be hidden by another.
+  // single wrong term cannot be hidden by another. The provider is the one the
+  // Claude Code adapter serves, because selection now refuses a model the
+  // adapter cannot reach.
   return cheapModel({
+    id: 'anthropic/fast-1',
+    providerId: 'anthropic',
     pricing: {
       inputPerMillion: 1,
       outputPerMillion: 5,
@@ -149,10 +153,10 @@ async function execute() {
       version: 1,
       providers: [
         {
-          id: 'acme',
-          displayName: 'Acme',
+          id: 'anthropic',
+          displayName: 'Anthropic',
           kind: 'cloud',
-          auth: { kind: 'apiKey', envVar: 'ACME_API_KEY' },
+          auth: { kind: 'apiKey', envVar: 'ANTHROPIC_API_KEY' },
         },
       ],
       models,

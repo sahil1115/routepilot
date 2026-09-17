@@ -181,6 +181,17 @@ const agentSchema = z.strictObject({
   commandArgs: z.array(z.string().min(1)).optional(),
   /** Explicit path to the CLI, when it is not on PATH. */
   command: z.string().min(1).optional(),
+  /**
+   * Provider ids this agent can reach, overriding the adapter's default.
+   *
+   * Claude Code serves `anthropic` on its own credentials, so RoutePilot will
+   * not hand it a model belonging to another provider -- otherwise a "provider
+   * fallback" would spawn the same CLI against the same account and report a
+   * change it had not made. Set this when the CLI is configured to reach a
+   * provider through a gateway, so the ids in your model list match what it can
+   * actually serve.
+   */
+  providers: z.array(z.string().min(1)).nonempty().optional(),
 });
 
 const agentsSchema = z.strictObject({

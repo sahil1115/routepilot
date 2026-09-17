@@ -542,6 +542,37 @@ describe('Claude Code adapter', () => {
     expect(decision.reason).toContain('workspace root');
   });
 
+  it('declines a model from a provider it cannot reach', () => {
+    // Selection used to ignore the model entirely and pick by capability and
+    // id order, so a "provider fallback" handed this CLI whatever the other
+    // provider called its model and changed nothing but the label in
+    // telemetry.
+    const adapter = new ClaudeCodeAdapter();
+    const decision = adapter.canHandle(
+      request(),
+      makeModel({ id: 'openai/gpt-x', providerId: 'openai', modelId: 'gpt-x' }),
+    );
+
+    expect(decision.supported).toBe(false);
+    expect(decision.reason).toContain('openai');
+  });
+
+  it('accepts a model from the provider it serves', () => {
+    const adapter = new ClaudeCodeAdapter();
+    const decision = adapter.canHandle(
+      request(),
+      makeModel({ id: 'anthropic/haiku', providerId: 'anthropic', modelId: 'haiku' }),
+    );
+
+    expect(decision.supported).toBe(true);
+  });
+
+  it('answers about a request alone when no model is named', () => {
+    // Absent is not "no provider": a caller asking what this adapter can do in
+    // general must not be told it can do nothing.
+    expect(new ClaudeCodeAdapter().canHandle(request()).supported).toBe(true);
+  });
+
   it('ignores unrecognised events rather than guessing', () => {
     const adapter = new ClaudeCodeAdapter({ now: () => 0 });
 

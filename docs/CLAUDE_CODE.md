@@ -155,6 +155,31 @@ npm run verify:agent-tasks -- claude-code --permission-mode acceptEdits
 
 ---
 
+## Which models this adapter may be given
+
+The CLI authenticates itself and talks to Anthropic, so RoutePilot will only
+hand it models whose `providerId` is `anthropic`. Anything else is refused
+before a process starts, with the provider named in the reason.
+
+That refusal exists because adapter selection used to ignore the model
+entirely: it chose by capability and adapter id, so escalating to "a comparable
+model from a different provider" spawned the same CLI, against the same
+account, with whatever the other provider called its model — a provider change
+in telemetry and nowhere else.
+
+If your CLI reaches a provider through a gateway, say so rather than renaming
+your models:
+
+```jsonc
+"agents": {
+  "claude-code": { "providers": ["anthropic", "my-gateway"] }
+}
+```
+
+RoutePilot never widens this on its own.
+
+---
+
 ## Limitations
 
 1. **Writing requires a permission mode** — see [Permissions](#permissions).

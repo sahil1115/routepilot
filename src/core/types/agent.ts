@@ -201,8 +201,16 @@ export interface AgentAdapter {
   /** What this adapter can do. */
   readonly capabilities: AgentCapabilities;
 
-  /** Whether this adapter can serve the request, with a reason when it cannot. */
-  canHandle(request: AgentExecutionRequest): AgentSupportDecision;
+  /**
+   * Whether this adapter can serve the request, with a reason when it cannot.
+   *
+   * `model` is optional so a caller can ask about a request alone, but when it
+   * is supplied an adapter may refuse a model it cannot reach. Selection used
+   * to ignore the model entirely and pick by capability and id order, so a
+   * fallback to another provider handed the same CLI the same native model name
+   * and changed nothing but the label in telemetry.
+   */
+  canHandle(request: AgentExecutionRequest, model?: ModelSpec): AgentSupportDecision;
 
   /** Begin executing the request with the given model. */
   execute(request: AgentExecutionRequest, model: ModelSpec): Promise<AgentSession>;

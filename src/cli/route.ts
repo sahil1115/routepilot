@@ -146,21 +146,26 @@ export async function routeTask(options: RouteOptions): Promise<RouteResult> {
     ? resolveShadowPolicies(options.config.shadow.policies)
     : [];
 
-  const shadow =
-    shadowPolicies.length === 0
-      ? null
-      : new ShadowRouter(models, learned, exploration).compare({
-          ...routingRequest,
-          shadowPolicies,
-        });
-
   // Measured spend, when a store is available and has any. Configured prices
   // are priors; where enough attempts reported real usage, the projection is
   // corrected to the safe end of the interval before anything is ranked.
+  //
+  // Built before the shadow comparison, and handed to it. The live decision is
+  // `shadow.current` whenever shadow policies exist, so building this after the
+  // comparison meant enabling an evaluation feature quietly reverted the route
+  // to uncorrected prices.
   const costCalibration = new CostCalibration(
     options.learningStore?.costReconciliation?.() ?? [],
     options.config.costCalibration,
   );
+
+  const shadow =
+    shadowPolicies.length === 0
+      ? null
+      : new ShadowRouter(models, learned, exploration, costCalibration).compare({
+          ...routingRequest,
+          shadowPolicies,
+        });
 
   const routingStarted = performance.now();
   const decision =

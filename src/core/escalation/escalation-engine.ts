@@ -60,6 +60,18 @@ export interface EscalationContext {
   readonly elapsedMs: number;
   /** Models still permitted by the hard filter. */
   readonly eligibleModels: readonly ModelSpec[];
+  /**
+   * What the router projected for those models, keyed by model id.
+   *
+   * Optional, because the engine must stay usable by a caller holding specs
+   * alone. Supplied, it is what routing actually decided on: the learned
+   * success probability and the **corrected** expected total cost. Without it
+   * the engine falls back to static priors and `chooseVerticalTarget` ranks on
+   * output-token price, so RoutePilot could project a recovery to one model and
+   * then escalate to another -- pricing a policy it did not follow.
+   */
+  readonly projections?:
+    ReadonlyMap<string, { successProbability: number; expectedTotalCost: number }> | undefined;
 }
 
 /** Sensible defaults. */
@@ -361,17 +373,30 @@ export class EscalationEngine {
 
   /** The cheapest model with a materially higher chance of success. */
   #findVertical(context: EscalationContext): ModelSpec | null {
-    const current = this.#predictor.estimate(context.currentModel, context.features).probability;
+    const projected = context.projections;
+    const current =
+      projected?.get(context.currentModel.id)?.successProbability ??
+      this.#predictor.estimate(context.currentModel, context.features).probability;
 
-    // The same rule the cost estimator uses to *predict* this move. Two
-    // implementations disagreed until Phase 25 -- most sharply on ranking,
-    // where this one took the lowest sticker price and the estimator took the
-    // lowest expected cost -- so RoutePilot named one target and ran another.
+    // The same rule the cost estimator uses to *predict* this move, and now
+    // the same inputs. Sharing the function was not enough: the estimator fed
+    // it expected costs and learned probabilities while this call fed it
+    // neither, so the tie-break fell through to output-token price and the two
+    // could still disagree about which model recovery meant.
     return chooseVerticalTarget(
-      this.#candidates(context).map((model) => ({
-        model,
-        successProbability: this.#predictor.estimate(model, context.features).probability,
-      })),
+      this.#candidates(context).map((model) => {
+        const routed = projected?.get(model.id);
+        return {
+          model,
+          successProbability:
+            routed?.successProbability ??
+            this.#predictor.estimate(model, context.features).probability,
+          // The whole point of the shared selector: with this present it ranks
+          // on expected total cost, and without it on the sticker price of
+          // output tokens. Routing always had it; the runner never passed it.
+          ...(routed === undefined ? {} : { expectedTotalCost: routed.expectedTotalCost }),
+        };
+      }),
       current,
       // `#candidates` has already removed attempted models; passing them again
       // costs nothing and keeps the rule's guarantee independent of its caller.

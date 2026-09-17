@@ -308,10 +308,21 @@ export class RoutingEngine {
     }
 
     // Nothing is affordable at all. Only now can a budget be at stake.
-    const cheapest = cheapestPath(evaluations);
+    //
+    // `onBudgetExceeded` is permission to spend more, and nothing else. It is
+    // read here whenever *no* candidate satisfies budget, risk and latency
+    // together -- which includes runs where money was never the problem -- so
+    // relaxing it must not relax the other two. Candidates that break the risk
+    // or latency cap are excluded from the fallback; only when none is left
+    // does the branch below report the constraint that actually bound.
+    const permissible = evaluations.filter(
+      (candidate) => candidate.withinRisk && candidate.withinLatency,
+    );
+    const cheapest = permissible.length > 0 ? cheapestPath(permissible) : null;
 
     switch (policy.onBudgetExceeded) {
       case 'allow-fallback':
+        if (cheapest === null) break;
         return {
           ...base,
           selectedModelId: cheapest.modelId,
@@ -323,8 +334,10 @@ export class RoutingEngine {
             `"${cheapest.modelId}" was selected at an estimated ` +
             `${formatMoney(cheapest.cost.expectedTotalToSuccess, policy.currency)}.`,
         };
+        break;
 
       case 'ask':
+        if (cheapest === null) break;
         return {
           ...base,
           selectedModelId: null,
@@ -337,38 +350,41 @@ export class RoutingEngine {
             `${formatMoney(cheapest.cost.expectedTotalToSuccess, policy.currency)}. ` +
             `Asking before spending it.`,
         };
+        break;
 
-      case 'stop':
-      default: {
-        if (budgetBinds) {
-          return {
-            ...base,
-            selectedModelId: null,
-            outcome: 'stopped',
-            budgetExceeded: false,
-            overrodeExplicitRequest: overrode,
-            reason: `No model fits the ${budget} request budget; stopping rather than overspending.`,
-          };
-        }
-
-        // Name the constraint that actually did the eliminating. Reporting
-        // "not confident enough" when the real problem was a latency cap sends
-        // the user off to fix the wrong setting.
-        const binding = bindingConstraints(evaluations);
-        const thresholdIsBinding = binding.length === 1 && binding[0] === 'confidence threshold';
-
-        return {
-          ...base,
-          selectedModelId: null,
-          outcome: thresholdIsBinding ? 'no-model-meets-threshold' : 'no-model-satisfies-policy',
-          budgetExceeded: false,
-          overrodeExplicitRequest: overrode,
-          reason:
-            `No model satisfies the routing policy (${binding.join(', ')}); ` +
-            `stopping rather than guessing.`,
-        };
-      }
+      default:
+        break;
     }
+
+    // Reached by `stop`, and by the two branches above when every candidate
+    // breaks a constraint that money cannot buy its way past.
+    if (budgetBinds && cheapest !== null) {
+      return {
+        ...base,
+        selectedModelId: null,
+        outcome: 'stopped',
+        budgetExceeded: false,
+        overrodeExplicitRequest: overrode,
+        reason: `No model fits the ${budget} request budget; stopping rather than overspending.`,
+      };
+    }
+
+    // Name the constraint that actually did the eliminating. Reporting
+    // "not confident enough" when the real problem was a latency cap sends
+    // the user off to fix the wrong setting.
+    const binding = bindingConstraints(evaluations);
+    const thresholdIsBinding = binding.length === 1 && binding[0] === 'confidence threshold';
+
+    return {
+      ...base,
+      selectedModelId: null,
+      outcome: thresholdIsBinding ? 'no-model-meets-threshold' : 'no-model-satisfies-policy',
+      budgetExceeded: false,
+      overrodeExplicitRequest: overrode,
+      reason:
+        `No model satisfies the routing policy (${binding.join(', ')}); ` +
+        `stopping rather than guessing.`,
+    };
   }
 
   /**
