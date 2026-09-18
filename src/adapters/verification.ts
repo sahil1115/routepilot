@@ -296,10 +296,31 @@ export const LOOP_VERIFICATION: LoopVerification = {
     'From a terminal: npm run verify:run-loop -- --model anthropic/haiku ' +
     '--permission-mode acceptEdits',
   evidence: {
-    date: '2026-09-15',
+    date: '2026-09-18',
     toolVersion: 'Claude Code 2.1.72',
     note:
-      'ALL TEN checks passed on 2026-09-15, on Windows 10.0.26200 with Node 22.18.0, ' +
+      'ALL ELEVEN checks passed on 2026-09-18, on Windows 10.0.26200 with Node 22.18.0. ' +
+      'COST RECONCILIATION, the check added with the corrected token accounting: for each ' +
+      'attempt RoutePilot prices the reported tokens itself and compares the result with ' +
+      "Claude Code's own total_cost_usd, failing if they differ by more than a factor of " +
+      'two. Two runs agreed to the cent -- 0.0230 against 0.0230 on 66 input, 55,348 ' +
+      'cache-read and 8,899 cache-write tokens, and 0.0202 against 0.0202 on 50 input, ' +
+      '39,727 cache-read and 9,110 cache-write tokens. Those proportions are the whole ' +
+      'point: under the previous arithmetic the cached figure was capped at the ordinary ' +
+      'input count, so the first of those attempts would have been billed for 66 tokens ' +
+      'instead of 64,247. The two arithmetics are independent, which is what makes ' +
+      'agreement meaningful; both price from a table a human typed, so they agree with ' +
+      'each other and not necessarily with an invoice. ' +
+      'ATTRIBUTION, observed varying with the agent: an earlier run the same day reported ' +
+      'blamed=true on the inherited-failure check, which asserted that no attempt was ' +
+      'MODEL_WEAKNESS. That assertion was stronger than the rule it guarded -- consecutive ' +
+      'tool failures and edit churn are independent evidence and deliberately outrank an ' +
+      'inherited red suite -- and on both runs what must hold did: attributed as ' +
+      'pre-existing, no escalation, nothing learned. The earlier run’s exact rule was ' +
+      'NOT captured: it printed a bare blamed=true, the diagnostics were added afterwards, ' +
+      'and the re-run did not reproduce it (four tool failures, where the rule needs three ' +
+      'consecutive). ' +
+      'The ten earlier checks passed on 2026-09-15, on the same platform, ' +
       'driving `anthropic/haiku` through routeTask() and runTask() with ' +
       '--permission-mode acceptEdits. The three added for baseline attribution are the ' +
       'new result, and each observed the workspace rather than the transcript. ' +
@@ -358,14 +379,17 @@ export const LOOP_VERIFICATION: LoopVerification = {
       'deterministic, and not manufactured. One attempt to provoke it, a semver ' +
       'ordering task with a strict acceptance check, produced six successes and no ' +
       'escalation: Haiku five of five, then Sonnet once. See docs/RUN_LOOP.md.',
-    'EVERY MEASURED COST RECORDED BEFORE 2026-09-18 IS AN UNDERCOUNT. Usage ' +
+    'MEASURED COSTS RECORDED BEFORE 2026-09-18 ARE UNDERCOUNTS. Usage ' +
       'normalisation kept one cache figure per execution, and pricing treated it as a ' +
       'SUBSET of the input tokens and capped it there -- so an execution reporting a few ' +
       'dozen ordinary input tokens beside tens of thousands of cached ones was priced as ' +
       'though the cached context were nearly free. Real spend was higher than every ' +
       'figure published here, the 4.03x and 1.39x reconciliation ratios are floors ' +
       'rather than measurements, and no conclusion about which model was cheaper on a ' +
-      'task survives it.',
+      'task survives it. Fixed and verified on 2026-09-18: see the cost reconciliation ' +
+      'in the evidence above. Rows recorded under the old accounting are excluded from ' +
+      'cost correction rather than repaired -- the separate token counts needed to repair ' +
+      'them were never stored.',
     'NOT CONFIRMED: budget enforcement across real attempts, retry and provider ' +
       'fallback against a real agent, and the loop on any platform other than ' +
       'Windows.',

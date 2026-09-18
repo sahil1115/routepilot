@@ -3,12 +3,14 @@
 What `routepilot run --execute` actually does, and what has been observed doing
 it.
 
-**Status: verified** on 2026-09-15 against Claude Code 2.1.72, driving a real
-agent through the production path end to end — ten checks, including three for
-baseline attribution. First verified 2026-09-08; re-run after Phase 27 changed
-what an outcome may claim, after Phase 28 added prediction recording, and after
-baseline attribution. Escalation was separately observed firing on 2026-09-16;
-see [below](#escalation).
+**Status: verified** on 2026-09-18 against Claude Code 2.1.72, driving a real
+agent through the production path end to end — eleven checks, including three
+for baseline attribution and one that reconciles what RoutePilot billed with
+what the agent said it cost. First verified 2026-09-08; re-run after Phase 27
+changed what an outcome may claim, after Phase 28 added prediction recording,
+after baseline attribution, and after the token accounting was corrected.
+Escalation was separately observed firing on 2026-09-16; see
+[below](#escalation).
 
 ---
 
@@ -61,10 +63,11 @@ already uses for the same reason.
 
 ## What was verified
 
-Ten checks against `https://api.anthropic.com` via Claude Code, on Windows with
-Node 22.18.0, using the `haiku` model alias and `--permission-mode acceptEdits`.
-The first seven were verified from 2026-09-08 onwards; the last three were added
-with baseline attribution and first passed on 2026-09-15:
+Eleven checks against `https://api.anthropic.com` via Claude Code, on Windows
+with Node 22.18.0, using the `haiku` model alias and `--permission-mode
+acceptEdits`. The first seven were verified from 2026-09-08 onwards, three were
+added with baseline attribution and first passed on 2026-09-15, and the cost
+reconciliation was added and first passed on 2026-09-18:
 
 | check                                                         | what it proves                                                                                    |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -78,6 +81,7 @@ with baseline attribution and first passed on 2026-09-15:
 | does not blame the model for a failure that pre-dates the run | an inherited red check is `preexisting-failure`: not blamed, not escalated over, not learned from |
 | attributes a newly broken check to the attempt                | a check green before and red after is `new-failure` — **planted**, see below                      |
 | recognises a bug fix through an acceptance criterion          | a criterion failing before and passing after is the task done, never a regression                 |
+| the computed cost agrees with the agent's own figure          | cached tokens are priced, checked against Claude Code's `total_cost_usd`                          |
 
 Every assertion observes the filesystem or the SQLite database. Recorded in
 `.routepilot/run-loop-verification.json`, written by the script.
@@ -100,10 +104,12 @@ predictions, so a default install with learning off records rows the gate
 ignores by design. Calibration is now waiting on data rather than structurally
 impossible, which is not the same as saying it fires.
 
-The last three checks are baseline attribution. On 2026-09-15 they reported:
+The eighth to tenth checks are baseline attribution. On 2026-09-18 they
+reported:
 
 ```
-tests false -> false = preexisting-failure; blamed=false; escalated=false; learning=no-score
+tests false -> false = preexisting-failure; blamed=false; failureType=REPOSITORY_PROBLEM;
+  toolFailures=4; struggle=0.19; escalated=false; learning=no-score
 syntax true -> false = new-failure
 criterion failed before, passed after; taskCriteriaMet=true; comparison=not-comparable
 ```
@@ -113,6 +119,28 @@ pinned to the file's contents, so any edit trips it. It proves the before/after
 comparison is wired through the production path and says nothing about a model
 naturally breaking things. And attribution is per check _command_: RoutePilot
 saw one `npm test` red before and after, not which assertion inside it failed.
+
+### The inherited-failure check depends on how the agent behaves
+
+An earlier run the same day reported `blamed=true` on that first line, and the
+check asserted no attempt was `MODEL_WEAKNESS`. That assertion was stronger than
+the rule it guarded. Blame has five routes, and three are about how the model
+_behaved_ rather than what failed — consecutive tool failures, edit churn, and
+breaking something that was passing. Faced with a suite it cannot make green, an
+agent that rewrites the same file repeatedly earns one of them, and the
+classifier says so deliberately: letting a red suite mask a flailing model is how
+"the model did not do the task" became "your repository is broken, fix it
+yourself".
+
+What must hold held on both runs — the failure was attributed as pre-existing,
+no escalation was bought, and nothing was learned. The check now fails only when
+the blame cites the pre-existing check, and prints the failure type, the reason,
+the tool failures and the struggle score.
+
+**The earlier run's exact rule was never captured**: it reported a bare
+`blamed=true`, the diagnostics were added afterwards, and the re-run did not
+reproduce it — four tool failures, but the rule needs three _consecutive_. So the
+cause above is the reading the code supports, not something observed.
 
 Getting there took two runs that found three defects no unit test could reach.
 The harness printed `?` for every failure because it read `attempt.result`, a
@@ -159,7 +187,8 @@ briefed makes the second model more likely to succeed is a separate claim, and
 one no run here has tested: the escalation above was a one-line bug that a
 competent agent fixes without reading anything.
 
-The cost above is also an **undercount**. See the note under the table below.
+The cost above is also an **undercount**: it was measured before the token
+accounting was corrected. See the note under the table below.
 
 It does **not** prove that a real model fails a task on its own and a stronger
 one recovers it. The first attempt never called a model — the harness injects
@@ -213,11 +242,20 @@ uneven either way, and is written up in
 
 ### Limitations: what was not verified
 
-**The escalation handoff has never been delivered to an agent.** It is built and
-carried on the request, and no adapter reads it.
+**The escalation handoff has never been observed reaching a real agent.** Every
+adapter composes it into the prompt since 2026-09-18, and a test reads the argv a
+real `ClaudeCodeAdapter` builds to confirm it is there — but no real escalation
+has run since the fix, and whether a briefed model does better is a separate
+question nothing here has tested.
 
-**Measured costs before this was fixed are undercounts**, because cached input
+**Costs measured before 2026-09-18 are undercounts**, because cached input
 tokens were priced as a subset of ordinary input rather than in addition to it.
+Since then each attempt's computed cost is reconciled against the agent's own
+`total_cost_usd`: on 2026-09-18 two runs agreed to the cent — $0.0230 against
+$0.0230 on 66 input, 55,348 cache-read and 8,899 cache-write tokens, and $0.0202
+against $0.0202 on 50 input, 39,727 cache-read and 9,110 cache-write tokens.
+Both figures come from prices a human typed into the fixture config, so they
+agree with the CLI's arithmetic and not necessarily with an invoice.
 
 **No real model has yet failed and been escalated away from.** It remains the
 largest gap. Escalation has fired from a synthetic failure, and one attempt to

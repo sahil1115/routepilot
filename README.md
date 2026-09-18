@@ -21,7 +21,7 @@ what it expects to cost.
 > - **The direct HTTP adapter is verified too**, on 2026-09-06 against the
 >   Anthropic Messages API: 4/4, including a real streamed request reporting
 >   token usage. See [docs/DIRECT_PROVIDER.md](docs/DIRECT_PROVIDER.md).
-> - **The whole loop works end to end** (latest run 2026-09-15, 10/10 checks).
+> - **The whole loop works end to end** (latest run 2026-09-18, 11/11 checks).
 >   A real agent fixed a fixture, RoutePilot ran the workspace's own tests, and
 >   the run reported `succeeded` with the outcome recorded and learned from —
 >   routing, execution, validation, telemetry and learning in one pass. See
@@ -56,11 +56,13 @@ what it expects to cost.
 >
 > **Still in progress**
 >
-> - **The cost figures published here are being re-measured.** Cached tokens
->   were priced as part of ordinary input rather than in addition to it until
->   2026-09-18, so every measured cost this project has quoted is an undercount.
->   The arithmetic is fixed and cross-checked against the agent's own reported
->   cost on every real attempt; the figures below have not yet been re-run.
+> - **Costs measured before 2026-09-18 are undercounts.** Cached tokens were
+>   priced as part of ordinary input rather than in addition to it, so a run
+>   carrying a large cached context was billed as nearly free. The arithmetic is
+>   fixed, and every real attempt now reconciles RoutePilot's own figure against
+>   the agent's `total_cost_usd`: two runs on 2026-09-18 agreed to the cent. The
+>   earlier Haiku-versus-Sonnet comparison has **not** been re-run, so which was
+>   cheaper on that task is still unsettled.
 > - **No real model has yet failed and been escalated away from.** Escalation
 >   has only fired from a synthetic first failure. An attempt to provoke a real
 >   one — a semver ordering task with a strict acceptance check — did not: Haiku
@@ -253,8 +255,8 @@ The ones that would matter most if you were considering using this:
    is the largest remaining gap. Cursor also reports no token usage, so its
    costs are estimates rather than measurements.
 2. **The loop is verified on Windows, through Claude Code.** The latest run, on
-   2026-09-15, passed all ten checks, including three baseline-attribution
-   scenarios — see [docs/RUN_LOOP.md](docs/RUN_LOOP.md). Budget enforcement
+   2026-09-18, passed all eleven checks, including three baseline-attribution
+   scenarios and the cost reconciliation — see [docs/RUN_LOOP.md](docs/RUN_LOOP.md). Budget enforcement
    across real attempts, retry and provider fallback against a real agent, and
    any other platform remain unconfirmed.
 3. **The direct provider is verified for one provider and one shape.** Anthropic
