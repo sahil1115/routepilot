@@ -233,3 +233,40 @@ describe('spending past the limit is reported, not discovered later', () => {
     expect(renderRun(result)).not.toContain('spent over limit');
   });
 });
+
+describe('the run says whether the next model was briefed', () => {
+  it('marks an escalated attempt as briefed', async () => {
+    // The output said nothing about the handoff either way, which is part of
+    // how an escalation came to be described as proving one it never
+    // delivered. A column that is present only when it has something to say.
+    const result = await runTask({
+      config: config(1),
+      workspaceRoot: '/workspace',
+      task: TASK,
+      env: {},
+      route: routeResult(decisionFor(1)),
+      registry: registry(),
+      execute: true,
+      forceEscalation: 'model-weakness',
+    });
+
+    const rendered = renderRun(result);
+
+    expect(result.run?.attempts[1]?.handoff).not.toBeNull();
+    expect(rendered).toContain('briefed');
+  });
+
+  it('says nothing about briefing on a single-attempt run', async () => {
+    const result = await runTask({
+      config: config(1),
+      workspaceRoot: '/workspace',
+      task: TASK,
+      env: {},
+      route: routeResult(decisionFor(1)),
+      registry: registry(),
+      execute: true,
+    });
+
+    expect(renderRun(result)).not.toContain('briefed');
+  });
+});

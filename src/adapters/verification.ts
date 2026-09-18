@@ -364,7 +364,13 @@ export const LOOP_VERIFICATION: LoopVerification = {
       '`unverified` regardless of what the agent did. Fixed by ' +
       '`src/infra/npm-command.ts`; the first end-to-end run is what surfaced it.',
     'ESCALATION HAS NEVER BEEN TRIGGERED BY A REAL MODEL FAILING, and remains the ' +
-      'largest gap. It was observed firing on 2026-09-16 from a first failure injected ' +
+      'largest gap. Observed again on 2026-09-18 under the corrected token accounting ' +
+      'and with the handoff delivered: haiku-4-5 to sonnet-5, escalate-vertical, the real ' +
+      'Sonnet attempt succeeded at 0.0670 USD with briefed=yes on the second attempt, and ' +
+      'the two-model outcome trained nothing. That same fixture recorded 0.0083 USD on ' +
+      '2026-09-16, which is the size of what the old arithmetic left out rather than a ' +
+      'measurement of the error -- a second model’s context is not reproducible. ' +
+      'It was first observed firing on 2026-09-16 from a first failure injected ' +
       'by `--force-escalation model-weakness`: Haiku to Sonnet, escalate-vertical, the ' +
       'real Sonnet attempt succeeded, and the two-model outcome trained nothing. That ' +
       'proves the decision, target selection and a real escalated attempt. It did NOT ' +

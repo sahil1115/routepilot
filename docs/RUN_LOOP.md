@@ -152,14 +152,15 @@ exactly what was wrong. It is now `PROVIDER_FAILURE`.
 
 ## Escalation
 
-Observed firing on 2026-09-16, from a first failure injected by
-`--force-escalation model-weakness`, in a throwaway workspace with Haiku and
-Sonnet configured:
+Observed firing on 2026-09-16 and again on 2026-09-18, from a first failure
+injected by `--force-escalation model-weakness`, in a throwaway workspace with
+Haiku and Sonnet configured. The 2026-09-18 run, under the corrected token
+accounting and with the handoff delivered:
 
 ```
-#  model                result  failure         cost
-1  anthropic/haiku-4-5  failed  MODEL_WEAKNESS  0.0000 USD
-2  anthropic/sonnet-5   ok                      0.0083 USD
+#  model                result  failure         cost         briefed
+1  anthropic/haiku-4-5  failed  MODEL_WEAKNESS  0.0000 USD   no
+2  anthropic/sonnet-5   ok                      0.0670 USD   yes
 
 anthropic/haiku-4-5 -> anthropic/sonnet-5   escalate-vertical
 
@@ -172,30 +173,30 @@ This proves the escalation decision, vertical target selection, the budget
 projection, and a real second model executing and passing validation. It also
 shows the escalated outcome correctly teaching the router nothing.
 
-It does **not** prove the handoff, and an earlier version of this page claimed
-it did. On the day of that run `TaskRunner` built a briefing, put it on the
-execution request, and no adapter read it: every adapter sent `request.prompt`
-and nothing else, so the second model received the original task and the
-workspace and never the summary. Declared, plumbed, never consumed — the same
-shape of defect as `recordPredictions`, and found by reading rather than by a
-test.
+**The same run cost $0.0670 where the 2026-09-16 one recorded $0.0083** — the
+same fixture, the same models, the same injected failure. The difference is
+cached tokens being priced at all. The two runs are not identical (a second
+model's context is not reproducible), so this is not a measurement of the error;
+it is the size of what was being left out.
 
-Since 2026-09-18 every adapter composes its prompt through `composePrompt`, and
-a test reads the argv a real `ClaudeCodeAdapter` builds to confirm the briefing
-is in it. That proves **delivery**, at the process boundary. Whether being
-briefed makes the second model more likely to succeed is a separate claim, and
-one no run here has tested: the escalation above was a one-line bug that a
-competent agent fixes without reading anything.
+### What the handoff claim now rests on
 
-The cost above is also an **undercount**: it was measured before the token
-accounting was corrected. See the note under the table below.
+An earlier version of this page said the 2026-09-16 run proved the handoff. It
+did not. On that day `TaskRunner` built a briefing, put it on the execution
+request, and no adapter read it: every adapter sent `request.prompt` and nothing
+else, so the second model received the original task and the workspace and never
+the summary. Declared, plumbed, never consumed — the same shape of defect as
+`recordPredictions`, and found by reading rather than by a test.
 
-It does **not** prove that a real model fails a task on its own and a stronger
-one recovers it. The first attempt never called a model — the harness injects
-three failed tool calls, so the classifier earns `MODEL_WEAKNESS` from evidence
-rather than being told it. Nor does it show the handoff helped; a one-line bug
-is fixable without reading a briefing. Telemetry is disabled for
-`--force-escalation` runs by design, so nothing reached the store.
+Since 2026-09-18 every adapter composes its prompt through `composePrompt`, a
+test reads the argv a real `ClaudeCodeAdapter` builds to confirm the briefing is
+in it, and the run output carries a `briefed` column so an escalation says
+whether the next model was given an account of what came before.
+
+That is **delivery**, at the process boundary. Whether being briefed makes the
+second model more likely to succeed is a separate claim, and one no run here has
+tested: the task above is a one-line bug that a competent agent fixes without
+reading anything.
 
 ### Trying to provoke a real failure
 
@@ -225,8 +226,10 @@ few dozen ordinary input tokens and tens of thousands of cached ones, almost all
 of the cached context went unpriced. Real spend was higher than shown, the
 projections were therefore wrong by more than the ratios below, and which model
 was actually cheaper on this task is **not established**. The figures are left
-here as the record of what was observed; they will be restated after the
-accounting is fixed and the task re-run.
+here as the record of what was observed. The accounting is fixed and verified,
+but this task has **not** been re-run, so the comparison below is still
+unsettled. For a sense of the scale: the escalation fixture above cost $0.0083
+under the old arithmetic and $0.0670 under the new.
 
 **No escalation.** Haiku met the specification every time, so this task cannot
 test it. A clearly specified single-file task does not separate the tiers:
@@ -242,11 +245,12 @@ uneven either way, and is written up in
 
 ### Limitations: what was not verified
 
-**The escalation handoff has never been observed reaching a real agent.** Every
-adapter composes it into the prompt since 2026-09-18, and a test reads the argv a
-real `ClaudeCodeAdapter` builds to confirm it is there — but no real escalation
-has run since the fix, and whether a briefed model does better is a separate
-question nothing here has tested.
+**The escalation handoff has never been shown to help.** Delivery is proven:
+every adapter composes it into the prompt, a test reads the argv a real
+`ClaudeCodeAdapter` builds to confirm it is there, and the 2026-09-18 escalation
+reported `briefed=yes` on the second attempt. Whether a briefed model is likelier
+to succeed is untested, and the fixture used cannot test it — a one-line bug is
+fixable without reading anything.
 
 **Costs measured before 2026-09-18 are undercounts**, because cached input
 tokens were priced as a subset of ordinary input rather than in addition to it.

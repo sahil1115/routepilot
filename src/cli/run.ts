@@ -711,14 +711,24 @@ function describeLearning(run: RunResult): string | null {
 }
 
 function attemptsSection(run: RunResult, currency: string): string {
+  // The briefing column appears only once an attempt has been escalated to,
+  // because on a single-attempt run there is nothing to brief about and an
+  // empty column would be noise.
+  const briefed = run.attempts.some((attempt) => attempt.handoff !== null);
+
   return renderTable(
-    ['#', 'model', 'result', 'failure', 'cost'],
+    ['#', 'model', 'result', 'failure', 'cost', ...(briefed ? ['briefed'] : [])],
     run.attempts.map((attempt) => [
       String(attempt.index + 1),
       attempt.modelId,
       attempt.succeeded ? 'ok' : attempt.failureType === null ? 'unverified' : 'failed',
       attempt.failureType ?? '',
       money(attempt.cost, currency),
+      // Whether this attempt was given an account of what came before. The
+      // briefing was built and carried for four releases while no adapter read
+      // it, and no output said so either way -- which is why an escalation was
+      // described as proving a handoff it had never delivered.
+      ...(briefed ? [attempt.handoff === null ? 'no' : 'yes'] : []),
     ]),
   );
 }

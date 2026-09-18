@@ -45,10 +45,11 @@ what it expects to cost.
 >   on the model, no escalation bought over it, nothing learned from it. A
 >   bug-fix acceptance criterion that failed before and passed after was
 >   recognised as the task being done.
-> - **Escalation has fired with a real escalated attempt** (2026-09-16). A
->   first failure injected by `--force-escalation` escalated vertically from
+> - **Escalation has fired with a real escalated attempt** (latest 2026-09-18).
+>   A first failure injected by `--force-escalation` escalated vertically from
 >   Haiku to Sonnet; the real Sonnet attempt fixed the task and passed
->   validation, and the two-model outcome correctly trained nothing.
+>   validation, was handed a briefing on what came before, and the two-model
+>   outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
 > - **1692 tests across 93 files**, and `npm run gate` maps every quality-gate
@@ -248,8 +249,8 @@ The ones that would matter most if you were considering using this:
    `--force-escalation`: the decision, the vertical target and a real Sonnet
    attempt all worked, and the escalated run taught the router nothing, as it
    should. The handoff was **not delivered** on that run — the briefing was
-   built and no adapter read it — which was fixed on 2026-09-18; delivery is now
-   proven at the process boundary, and whether a briefed model does better is
+   built and no adapter read it. Fixed on 2026-09-18, and the escalation re-run
+   that day reported `briefed=yes`; whether a briefed model does better is
    untested. What remains unobserved is a
    cheap model genuinely failing a task and a stronger one recovering it. This
    is the largest remaining gap. Cursor also reports no token usage, so its
