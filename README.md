@@ -65,12 +65,18 @@ what it expects to cost.
 >   earlier Haiku-versus-Sonnet comparison has **not** been re-run, so which was
 >   cheaper on that task is still unsettled.
 > - **No real model has yet failed and been escalated away from.** Escalation
->   has only fired from a synthetic first failure. An attempt to provoke a real
->   one — a semver ordering task with a strict acceptance check — did not: Haiku
->   solved it all five times it ran, and the sixth run went to Sonnet, which
->   solved it too. A cheap model genuinely failing and a
->   stronger one recovering is still unobserved, and is the largest remaining
->   gap.
+>   has only fired from a synthetic first failure. A real model has now been
+>   observed failing — on 2026-09-18 Haiku broke a passing check in 5 of 15 runs
+>   while completing the task it was given — but escalation was switched off for
+>   that experiment, so the recovery half is still unobserved and remains the
+>   largest gap.
+> - **A real model does break things it was not asked to touch.** In 5 of 15
+>   runs on a catalog fixture, Haiku implemented natural-order sorting by
+>   redefining a comparator shared with a stored index, breaking lookups that
+>   passed beforehand. Acceptance passed in every one: the task was done and
+>   something else was damaged. RoutePilot attributed each as `new-failure`,
+>   blamed the attempt, and named the reason. The other ten runs added a
+>   comparator alongside the shared one and broke nothing.
 > - **Claude Code needs a permission mode to write.** With none set it scores
 >   2/4, because print mode cannot prompt and every edit is declined. Set
 >   `agents."claude-code".permissionMode` to `acceptEdits`. RoutePilot passes no
@@ -308,8 +314,12 @@ The ones that would matter most if you were considering using this:
    [CONFIGURATION.md](docs/CONFIGURATION.md#acceptance--proving-the-task-was-actually-done).
 10. **Baseline attribution works per check command, not per test case.**
     RoutePilot sees `npm test` failing before and after, never which assertion
-    inside it failed. Its regression scenario was verified with a _planted_
-    regression, so a model naturally breaking something has not been observed.
+    inside it failed. Its own regression scenario is _planted_ — a check pinned
+    to the file's contents — but a natural regression has now been observed
+    separately: on 2026-09-18, in **5 of 15 runs**, Haiku completed a sorting
+    task and broke a passing check by changing a comparator shared with code the
+    task never mentioned. See
+    [docs/RUN_LOOP.md](docs/RUN_LOOP.md#a-real-model-breaking-something-that-was-passing).
     The baseline also runs your checks a second time, with whatever side effects
     they have — see
     [SECURITY.md](docs/SECURITY.md#baseline-validation-runs-your-commands-a-second-time).

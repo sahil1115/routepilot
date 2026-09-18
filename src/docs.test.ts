@@ -10,6 +10,7 @@
  * than a guard.
  */
 
+import { spawnSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,8 +21,36 @@ import { ADAPTER_VERIFICATION } from './adapters/verification.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
-/** Every markdown file in the project, excluding build output and dependencies. */
-async function markdownFiles(dir: string = root): Promise<string[]> {
+/**
+ * Every markdown file **the project publishes**.
+ *
+ * Tracked files only. A working tree also holds notes that are deliberately not
+ * part of the repository -- an implementation plan, a development log, evidence
+ * written by an external reviewer -- and those legitimately link to absolute
+ * paths on one machine. Failing the build over a link in a file nobody will ever
+ * receive is a guard misfiring, and the temptation is then to weaken the guard
+ * itself. Asking git which files are real keeps it strict about what matters.
+ */
+async function markdownFiles(): Promise<string[]> {
+  const tracked = spawnSync('git', ['ls-files', '*.md', '**/*.md'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+
+  if (tracked.status === 0) {
+    return tracked.stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+      .map((line) => join(root, line));
+  }
+
+  // No git, or not a repository: fall back to walking, so this still runs from
+  // an extracted archive.
+  return walkForMarkdown(root);
+}
+
+async function walkForMarkdown(dir: string): Promise<string[]> {
   const skip = new Set(['node_modules', 'dist', 'coverage', '.git', 'out']);
   const entries = await readdir(dir, { withFileTypes: true });
   const found: string[] = [];
@@ -29,7 +58,7 @@ async function markdownFiles(dir: string = root): Promise<string[]> {
   for (const entry of entries) {
     if (skip.has(entry.name)) continue;
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) found.push(...(await markdownFiles(path)));
+    if (entry.isDirectory()) found.push(...(await walkForMarkdown(path)));
     else if (entry.name.endsWith('.md')) found.push(path);
   }
 

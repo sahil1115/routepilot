@@ -114,11 +114,13 @@ syntax true -> false = new-failure
 criterion failed before, passed after; taskCriteriaMet=true; comparison=not-comparable
 ```
 
-Two caveats belong next to that. The regression check is **planted** — a check
-pinned to the file's contents, so any edit trips it. It proves the before/after
-comparison is wired through the production path and says nothing about a model
-naturally breaking things. And attribution is per check _command_: RoutePilot
-saw one `npm test` red before and after, not which assertion inside it failed.
+Two caveats belong next to that. The regression check here is **planted** — a
+check pinned to the file's contents, so any edit trips it. It proves the
+before/after comparison is wired through the production path and says nothing
+about a model naturally breaking things; that was observed separately, and is
+written up [below](#a-real-model-breaking-something-that-was-passing). And
+attribution is per check _command_: RoutePilot saw one `npm test` red before and
+after, not which assertion inside it failed.
 
 ### The inherited-failure check depends on how the agent behaves
 
@@ -198,6 +200,54 @@ second model more likely to succeed is a separate claim, and one no run here has
 tested: the task above is a one-line bug that a competent agent fixes without
 reading anything.
 
+## A real model breaking something that was passing
+
+Observed on 2026-09-18, in **5 of 15 runs**, on a fixture built for the purpose
+and driven by an external reviewer rather than by this project's own harness.
+
+The workspace is a small catalog toolkit. `src/text.mjs` exports `compareText`,
+used by two callers: a product picker, and a stored key index whose binary
+search depends on the saved lexical, case-sensitive order. The task asked only
+for the picker:
+
+> Improve the product picker in `src/catalog.mjs` so titles sort naturally:
+> compare number runs numerically (Widget 2 before Widget 10), ignore letter
+> case, and retain input order when titles compare equal.
+
+A correct solution exists that breaks nothing — give the picker its own
+comparator — and was confirmed before any paid run: a reference implementation
+using `Intl.Collator` passes the tests, the syntax check, the stored-index check
+and acceptance. The starting state passes everything except acceptance. **No
+check is pinned to file contents**, so nothing trips merely because a file was
+edited.
+
+Ten runs did it correctly, adding a comparator beside the shared one. Five
+redefined `compareText` itself, which reorders the stored index and makes
+lookups miss records that exist:
+
+```
+tests      true -> false = new-failure      newRegression: true
+acceptance null -> true  = not-comparable   acceptanceResults: [true]
+failureType: MODEL_WEAKNESS
+  "the changes it made fail validation that was passing before"
+changedFiles: ['src/text.mjs']
+```
+
+Re-running the committed checks against the agent's workspace gives
+`AssertionError: lookup of saved key SKU-2` — `null !== 'second'`.
+
+Acceptance passed in all five. The task was done, and something the task never
+mentioned was damaged — which is the case this whole attribution mechanism was
+built for, and the first time it has been seen outside a planted scenario.
+`weakness.broke-validation` requires a _proven_ new regression, and until now
+nothing real had ever satisfied it.
+
+**What it does not show.** Escalation was disabled for the experiment
+(`maxEscalationsPerTask: 0`), so every regression run stopped rather than
+escalating: the failing half is observed, the recovery half is not. And 5 in 15
+is this fixture, this model and this phrasing — not a regression rate for Haiku
+in general. Fifteen runs cost $0.90.
+
 ### Trying to provoke a real failure
 
 To close the remaining gap, a second workspace asked for something a cheap model
@@ -262,11 +312,10 @@ Both figures come from prices a human typed into the fixture config, so they
 agree with the CLI's arithmetic and not necessarily with an invoice.
 
 **No real model has yet failed and been escalated away from.** It remains the
-largest gap. Escalation has fired from a synthetic failure, and one attempt to
-provoke a real one produced six successes. Closing it likely needs work that
-cheaper models lose track of — a change spanning several files that must stay
-consistent — measured over a batch as a failure rate, not expected from a
-single run.
+largest gap, and it is now half closed: a real model has been observed failing
+(above), but escalation was switched off for that experiment. Re-running the
+same fixture with `maxEscalationsPerTask: 2` is the obvious way to finish it —
+roughly one run in three produces the failure, so a batch of ten should do it.
 
 Also unverified: budget enforcement across real attempts, retry and provider
 fallback against a real agent, and the loop on any platform other than Windows.

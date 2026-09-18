@@ -401,12 +401,23 @@ export const LOOP_VERIFICATION: LoopVerification = {
       'Windows.',
     'Verified through Claude Code only. The same script accepts --adapter ' +
       'cursor-cli, which has not been run.',
-    'NOT PROVEN, and may stay that way: that a real model *naturally* introduces a ' +
-      'regression. The regression scenario PLANTS one -- a check pinned to the file ' +
-      'contents, so any edit trips it -- which verifies the comparison plumbing and ' +
-      'nothing whatever about model behaviour. A competent agent asked to fix a bug ' +
-      'does not reliably break something else on demand, so this is labelled rather ' +
-      'than manufactured.',
+    'PROVEN on 2026-09-18, and not by this harness: a real model naturally introduced a ' +
+      'regression in 5 of 15 runs on a purpose-built catalog fixture, driven by an ' +
+      'external reviewer. The task asked only for natural-order sorting in a product ' +
+      'picker; five runs implemented it by redefining a comparator shared with a stored ' +
+      'key index, whose binary search depends on the old ordering, so lookups began ' +
+      'missing records that exist. Each was reported tests true -> false = new-failure ' +
+      'with MODEL_WEAKNESS and the reason "the changes it made fail validation that was ' +
+      'passing before", and acceptance passed in all five -- the task done, something ' +
+      'else damaged. A picker-local comparator was confirmed beforehand to pass every ' +
+      'check, so a correct solution existed, and no check was pinned to file contents. ' +
+      'The other ten runs added a comparator alongside the shared one and broke nothing. ' +
+      'This harness still PLANTS its own regression -- a check pinned to the file ' +
+      'contents -- which verifies the comparison plumbing and nothing about model ' +
+      'behaviour; the evidence above is separate. NOT shown by it: escalation, which was ' +
+      'disabled for that experiment (maxEscalationsPerTask 0), so every regression run ' +
+      'stopped rather than recovering. 5 in 15 is that fixture, that model and that ' +
+      'phrasing, not a regression rate.',
     'The attribution scenarios compare per check *command*, not per test case. The ' +
       'inherited-failure fixture appends a failing assertion to the same `npm test` ' +
       'the task needs, so what RoutePilot observes is one command red before and red ' +
