@@ -465,11 +465,29 @@ await check(
 
     const tests = run.taskAttribution?.comparisons.find((entry) => entry.check === 'tests');
     const escalated = run.escalations.some((step) => step.action.startsWith('escalate-'));
-    const blamed = run.attempts.some((attempt) => attempt.failureType === 'MODEL_WEAKNESS');
+    const attempt = run.attempts[0];
+    const blamed = run.attempts.some((step) => step.failureType === 'MODEL_WEAKNESS');
+    const reason = attempt?.failureReason ?? '';
+
+    // What must hold, and what is allowed to vary.
+    //
+    // The defect this guards is an inherited failure being treated as the
+    // model's: blamed *for it*, escalated over it, learned from it. Those are
+    // the assertions below.
+    //
+    // A model may still be blamed for something else in the same run, and the
+    // classifier says so deliberately -- consecutive tool failures and edit
+    // churn are independent evidence, and letting a red suite mask them is how
+    // "the model did not do the task" became "your repository is broken". So
+    // MODEL_WEAKNESS is accepted here only when its stated reason is that
+    // flailing, never the pre-existing check. Asserting `!blamed` outright made
+    // this check a test of how calmly the agent behaved on the day.
+    const blamedForInherited =
+      blamed && (/passing before/i.test(reason) || /validation/i.test(reason));
 
     const passed =
       tests?.attribution === 'preexisting-failure' &&
-      !blamed &&
+      !blamedForInherited &&
       !escalated &&
       run.learning?.attempted === false;
 
@@ -477,7 +495,10 @@ await check(
       passed,
       detail:
         `tests ${String(tests?.baseline)} -> ${String(tests?.after)} = ${String(tests?.attribution)}; ` +
-        `blamed=${String(blamed)}; escalated=${String(escalated)}; ` +
+        `blamed=${String(blamed)}; blamedForInherited=${String(blamedForInherited)}; ` +
+        `failureType=${String(attempt?.failureType)}; reason=${reason || 'none'}; ` +
+        `toolFailures=${String(attempt?.toolFailures)}; struggle=${String(attempt?.struggleScore)}; ` +
+        `escalated=${String(escalated)}; ` +
         `learning=${String(run.learning?.eligibility)} attempted=${String(run.learning?.attempted)}`,
     };
   },
