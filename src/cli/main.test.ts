@@ -759,3 +759,32 @@ describe('routepilot run — flags', () => {
     expect(result.stderr).toContain('--execute');
   });
 });
+
+describe('configuration follows the workspace', () => {
+  it('reads the configuration in the directory --root names', async () => {
+    // `--root` names the repository whose package.json supplies the validation
+    // commands. Discovery ignored it and used the process working directory, so
+    // a run could take its models, prices and acceptance criteria from one
+    // workspace while checking another -- and silently, because falling back to
+    // the bundled example prints what looks like an ordinary first-run note.
+    const result = await invoke('route', 'Rename this variable.', '--root', dir);
+
+    expect(result.code).toBe(EXIT_OK);
+    expect(result.stderr).not.toContain('no configuration found');
+    // A model that exists only in the fixture configuration, never in the
+    // bundled example.
+    expect(result.stdout).toContain('acme/');
+  });
+
+  it('still falls back to the bundled example when the workspace has none', async () => {
+    const empty = await mkdtemp(join(tmpdir(), 'routepilot-empty-'));
+    try {
+      const result = await invoke('route', 'Rename this variable.', '--root', empty);
+
+      expect(result.code).toBe(EXIT_OK);
+      expect(result.stderr).toContain('no configuration found');
+    } finally {
+      await rm(empty, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+});

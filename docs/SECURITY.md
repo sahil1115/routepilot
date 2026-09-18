@@ -69,9 +69,16 @@ feature, not a defect in it.
 
 **The trust boundary this sits inside.** These strings come from
 `routing.acceptance` in a configuration file, and configuration is discovered
-from the working directory — `routepilot.config.json`, `.routepilot.json` or
-`config/routepilot.json`. A repository can therefore ship one, and running
-RoutePilot inside that repository runs its commands.
+from the workspace being worked on — the directory `--root` names, or the
+working directory when it does not: `routepilot.config.json`, `.routepilot.json`
+or `config/routepilot.json`. A repository can therefore ship one, and pointing
+RoutePilot at that repository runs its commands.
+
+Until 2026-09-18 discovery ignored `--root` and always read the working
+directory, so a run took its models, prices and acceptance criteria from one
+place while validating another. That was not a narrower boundary — it was a
+confusing one, and it silently substituted the bundled example config for the
+workspace's own.
 
 This does not widen the boundary RoutePilot already operates on: validation
 commands come from the workspace's own `package.json` scripts, so `npm run test`

@@ -722,6 +722,13 @@ async function commandStatus(args: CliArgs, io: CliIO): Promise<number> {
 async function load(args: CliArgs, io: CliIO): Promise<LoadedConfig> {
   const loaded = await loadConfig({
     ...(args.config === undefined ? {} : { explicitPath: args.config }),
+    // Discovered from the workspace being worked on, not from wherever the
+    // command happened to be typed. `--root` names the repository whose
+    // package.json supplies the validation commands, so taking its models,
+    // prices and acceptance criteria from a different directory mixed two
+    // workspaces in one run -- and silently, because the fallback to the
+    // bundled example looks like an ordinary first-run note.
+    ...(args.root === undefined ? {} : { cwd: args.root }),
     allowBundledExample: true,
   });
 
