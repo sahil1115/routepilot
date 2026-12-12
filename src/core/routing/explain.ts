@@ -11,6 +11,7 @@
  * explanation says so, lest a precise-looking number read as a grounded one.
  */
 
+import { describeBudget, isPeriod } from '../budget/period-budgets.js';
 import type { ModelEvaluation, RoutingDecision } from '../types/routing.js';
 
 /** Maximum candidates listed before the rest are summarised. */
@@ -34,9 +35,11 @@ export function explainDecision(
 
   if (decision.budgetExceeded) {
     lines.push(
-      `This selection exceeds the request budget of ` +
-        `${formatMoney(decision.policy.requestBudget, decision.policy.currency)}. ` +
-        'It was permitted because the configured behaviour is "allow-fallback".',
+      `This selection exceeds the ${
+        isPeriod(decision.policy.budgetScope)
+          ? describeBudget(decision.policy)
+          : `request budget of ${formatMoney(decision.policy.requestBudget, decision.policy.currency)}`
+      }. ` + 'It was permitted because the configured behaviour is "allow-fallback".',
     );
   }
 
@@ -74,7 +77,7 @@ export function explainDecision(
   lines.push(
     `Policy: minimum success ${percent(decision.policy.minimumSuccessProbability)}, ` +
       `maximum risk ${percent(decision.policy.maxRisk)}, ` +
-      `budget ${formatMoney(decision.policy.requestBudget, decision.policy.currency)}, ` +
+      `${describeBudget(decision.policy)}, ` +
       `static prior for this task: ${decision.staticTierPrior} tier.`,
   );
 

@@ -52,6 +52,11 @@ export const CAPABILITIES: readonly CapabilityStatus[] = [
     detail: 'route and run a task; plans unless --execute is given',
   },
   {
+    command: 'spend',
+    available: true,
+    detail: 'show spending against the session, daily and monthly budgets',
+  },
+  {
     command: 'history',
     available: false,
     // The store is built and migrated; there is simply no command that reads it

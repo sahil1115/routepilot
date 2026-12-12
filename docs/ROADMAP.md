@@ -195,9 +195,9 @@ Delivered:
 **Done when:** RoutePilot can operate without VS Code. — Satisfied. Every
 validation item is reachable from a terminal, verified against the built binary.
 
-Still outstanding for a future budget phase: session / daily / monthly budgets
-are validated and displayed but not yet **enforced** (only `request` is), and
-estimated-vs-actual cost observability needs the telemetry store (Phase 11).
+Both items left open here have since landed: estimated-versus-actual cost is
+recorded per attempt, and session, daily and monthly budgets are enforced across
+runs since 0.9.11, with `routepilot spend` to read them.
 
 ---
 

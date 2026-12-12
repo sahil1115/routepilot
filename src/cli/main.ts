@@ -60,6 +60,14 @@ import { buildShadowReport, renderShadowReport } from './shadow.js';
 import { toShadowRecords } from '../core/shadow/shadow-router.js';
 import { stableHash } from '../telemetry/redaction.js';
 import { CALIBRATION_WINDOW, renderDecision, routeTask, SHADOW_WINDOW } from './route.js';
+import {
+  assessSpending,
+  budgetOverrides,
+  buildSpendReport,
+  renderBudgets,
+  renderSpend,
+} from './spend.js';
+import { NullTelemetryStore } from '../telemetry/null-store.js';
 import { buildStatus, CAPABILITIES, renderStatus } from './status.js';
 
 export { EXIT_ERROR, EXIT_NO_MODEL, EXIT_OK, EXIT_UNVERIFIED, EXIT_USAGE };
@@ -104,6 +112,7 @@ Usage:
   routepilot providers [options]    List configured providers
   routepilot config validate        Validate the configuration and report problems
   routepilot status                 Show configuration, policy and what is available
+  routepilot spend                  Show what has been spent against each budget
   routepilot calibration            Report whether success predictions can be believed
   routepilot shadow                 Compare the live policy against alternatives
   routepilot help                   Show this message
@@ -121,7 +130,8 @@ Options for "route" and "analyze":
 
 Options for "route":
   --model <id>            Use this model explicitly
-  --budget <amount>       Request budget for this task
+  --budget <amount>       Request budget for this task. Session, daily and monthly
+                          budgets still apply
   --min-success <0..1>    Minimum acceptable success probability
   --mode <normal|production|critical>
                           Where this runs. Defaults to production, which
@@ -133,7 +143,7 @@ Options for "run":
   --adapter <id>          Use only this adapter
   --force-escalation <type> Dev harness: model-weakness, provider-failure, tool-failure
   --allow-over-budget     With --execute: run an explicitly requested model past
-                          the request budget when budgets.onExceeded is "ask"
+                          any budget when budgets.onExceeded is "ask"
 
 Eligibility filters (for "models"):
   --context <tokens>      Input tokens the request must fit
@@ -212,6 +222,8 @@ export async function run(argv: readonly string[], io: CliIO): Promise<number> {
         return await commandConfig(args, io);
       case 'status':
         return await commandStatus(args, io);
+      case 'spend':
+        return await commandSpend(args, io);
       case 'calibration':
         return await commandCalibration(args, io);
       case 'shadow':
@@ -259,16 +271,11 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
   const loaded = await load(args, io);
   const root = args.root ?? process.cwd();
 
-  const overrides: Partial<RoutingPolicy> = {
-    ...(args.budget === undefined ? {} : { requestBudget: args.budget }),
-    ...(args.minSuccess === undefined ? {} : { minimumSuccessProbability: args.minSuccess }),
-  };
-
   // Opened before routing, not after it. `run --execute` is the command that
   // *produces* the cost measurements, and it was routing without ever reading
   // them -- so calibration could never fire on the one path that feeds it.
-  const store = await openTelemetryStore({
-    enabled: loaded.config.telemetry.enabled && args.forceEscalation === undefined,
+  const ledger = await openTelemetryStore({
+    enabled: loaded.config.telemetry.enabled,
     ...(loaded.config.telemetry.storagePath === undefined
       ? {}
       : { storagePath: loaded.config.telemetry.storagePath }),
@@ -277,6 +284,16 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
       io.err(`Note: ${message}`);
     },
   });
+
+  // The dev harness neither reads nor writes telemetry, so its injected failure
+  // reaches no statistic. It does spend real money, so the ledger stays real.
+  const store = args.forceEscalation === undefined ? ledger : new NullTelemetryStore();
+
+  const spending = assessSpending(loaded.config, ledger);
+  const overrides: Partial<RoutingPolicy> = {
+    ...budgetOverrides(loaded.config, args.budget, spending),
+    ...(args.minSuccess === undefined ? {} : { minimumSuccessProbability: args.minSuccess }),
+  };
 
   const route = await routeTask({
     onProblem: (message) => {
@@ -308,7 +325,7 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
     // Recording stays gated on execution: a plan changes nothing and has
     // nothing to say. Reading, above, is not gated -- an accurate plan wants
     // the measured prices too.
-    ...(args.execute ? { store } : {}),
+    ...(args.execute ? { store, ledger } : {}),
     onProblem: (message) => {
       io.err(`Note: ${message}`);
     },
@@ -324,16 +341,18 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
           decision: result.route.decision,
           refusal: result.refusal,
           run: result.run,
+          // Read again after a run, so a script sees what is left now.
+          spending: result.run === null ? spending : assessSpending(loaded.config, ledger),
         },
         null,
         2,
       ),
     );
   } else {
-    io.out(renderRun(result));
+    io.out(renderRun(result, { config: loaded.config, spending }));
   }
 
-  store.close();
+  ledger.close();
 
   return exitCodeForRun(result);
 }
@@ -362,6 +381,7 @@ function exitCodeForRun(result: RunCommandResult): number {
     // fault: nothing is broken, and a script can respond by raising the budget.
     case 'no-model':
     case 'budget-exceeded':
+    case 'period-budget-spent':
       return EXIT_NO_MODEL;
     default:
       return EXIT_ERROR;
@@ -376,11 +396,6 @@ async function commandRoute(args: CliArgs, io: CliIO): Promise<number> {
   }
 
   const loaded = await load(args, io);
-
-  const overrides: Partial<RoutingPolicy> = {
-    ...(args.budget === undefined ? {} : { requestBudget: args.budget }),
-    ...(args.minSuccess === undefined ? {} : { minimumSuccessProbability: args.minSuccess }),
-  };
 
   // Learned statistics, shadow decisions and measured spend all live in the
   // same local store. This used to enumerate the features that needed it, and
@@ -401,6 +416,12 @@ async function commandRoute(args: CliArgs, io: CliIO): Promise<number> {
       io.err(`Note: ${message}`);
     },
   });
+
+  const spending = assessSpending(loaded.config, learningStore);
+  const overrides: Partial<RoutingPolicy> = {
+    ...budgetOverrides(loaded.config, args.budget, spending),
+    ...(args.minSuccess === undefined ? {} : { minimumSuccessProbability: args.minSuccess }),
+  };
 
   const result = await routeTask({
     onProblem: (message) => {
@@ -441,13 +462,19 @@ async function commandRoute(args: CliArgs, io: CliIO): Promise<number> {
           classification: result.analysis.classification,
           features: result.analysis.features,
           decision: result.decision,
+          spending,
         },
         null,
         2,
       ),
     );
   } else {
-    io.out(renderDecision(result, { explain: args.flags.has('explain') }));
+    io.out(
+      renderDecision(result, {
+        explain: args.flags.has('explain'),
+        budgets: renderBudgets(loaded.config, spending, result.decision),
+      }),
+    );
   }
 
   return exitCodeFor(result.decision);
@@ -586,6 +613,32 @@ async function commandProviders(args: CliArgs, io: CliIO): Promise<number> {
 
   io.out(`Configured providers (${String(providers.size)})`);
   io.out(renderProviderTable(providers.list()));
+  return EXIT_OK;
+}
+
+/**
+ * `routepilot spend`.
+ *
+ * Read-only: what has been spent, and what each budget has left.
+ */
+async function commandSpend(args: CliArgs, io: CliIO): Promise<number> {
+  const loaded = await load(args, io);
+  const { telemetry } = loaded.config;
+
+  const store = await openTelemetryStore({
+    enabled: telemetry.enabled,
+    ...(telemetry.storagePath === undefined ? {} : { storagePath: telemetry.storagePath }),
+    workspaceRoot: args.root ?? process.cwd(),
+    onProblem: (message) => {
+      io.err(`Note: ${message}`);
+    },
+  });
+  const report = buildSpendReport(loaded.config, store);
+  store.close();
+
+  io.out(
+    args.flags.has('json') ? JSON.stringify(report, null, 2) : renderSpend(report, loaded.config),
+  );
   return EXIT_OK;
 }
 

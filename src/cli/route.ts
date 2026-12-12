@@ -33,6 +33,7 @@ import { buildRegistries } from '../config/registries.js';
 import type { RoutePilotConfig } from '../config/types.js';
 import { analyzeTask, type AnalyzeOptions, type AnalyzeResult } from './analyze.js';
 import { stageTimings, type StageTimings } from '../core/perf/timings.js';
+import { describeBudget, isPeriod } from '../core/budget/period-budgets.js';
 import { block, count, duration, money, percent, renderTable } from './format.js';
 
 /** What `route` produced. */
@@ -189,6 +190,8 @@ export async function routeTask(options: RouteOptions): Promise<RouteResult> {
 export interface RenderOptions {
   /** Also print the core's provider-neutral explanation lines verbatim. */
   readonly explain?: boolean | undefined;
+  /** Where the budgets that span runs stand, already rendered. */
+  readonly budgets?: string | null | undefined;
 }
 
 /** Render a routing decision for a terminal. */
@@ -211,6 +214,8 @@ export function renderDecision(result: RouteResult, options: RenderOptions = {})
 
   const cost = costSection(decision);
   if (cost !== null) sections.push(cost);
+
+  if (options.budgets !== undefined && options.budgets !== null) sections.push(options.budgets);
 
   const candidates = candidateSection(decision);
   if (candidates !== null) sections.push(candidates);
@@ -384,8 +389,12 @@ function costSection(decision: RoutingDecision): string | null {
   if (budget !== undefined) {
     const share = budget === 0 ? 1 : cost.expectedTotalToSuccess / budget;
     entries.push([
-      'request budget',
-      `${money(budget, decision.policy.currency)} (${percent(Math.min(share, 9.99))} used)`,
+      isPeriod(decision.policy.budgetScope) ? 'budget' : 'request budget',
+      `${
+        isPeriod(decision.policy.budgetScope)
+          ? describeBudget(decision.policy)
+          : money(budget, decision.policy.currency)
+      } (${percent(Math.min(share, 9.99))} used)`,
     ]);
   }
 
@@ -491,7 +500,9 @@ function policySection(decision: RoutingDecision): string {
     ['minimum success', percent(policy.minimumSuccessProbability)],
     ['maximum risk', percent(policy.maxRisk)],
     ['maximum latency', duration(policy.maxLatencySeconds)],
-    ['request budget', money(policy.requestBudget, policy.currency)],
+    isPeriod(policy.budgetScope)
+      ? ['budget', describeBudget(policy)]
+      : ['request budget', money(policy.requestBudget, policy.currency)],
     ['if over budget', policy.onBudgetExceeded],
     ['model override', policy.modelOverrideEnabled ? 'enabled' : 'disabled'],
     ['static tier prior', `${decision.staticTierPrior} (spec section 13)`],

@@ -11,6 +11,12 @@ import type { PredictionRecord, PredictionStore } from '../core/types/calibratio
 import type { LearnedStats, LearningStore } from '../core/types/learning.js';
 import type { ShadowRecord, ShadowStore } from '../core/types/shadow.js';
 import type {
+  ModelSpend,
+  ReservationResult,
+  SpendEntry,
+  SpendLedger,
+} from '../core/types/spend.js';
+import type {
   AcceptanceResultRecord,
   AttributionRecord,
   CandidateRecord,
@@ -31,7 +37,7 @@ import type {
 
 /** Accepts every record and stores none. */
 export class NullTelemetryStore
-  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore, RunAuditStore
+  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore, RunAuditStore, SpendLedger
 {
   readonly enabled = false;
 
@@ -106,6 +112,28 @@ export class NullTelemetryStore
 
   /** Always empty: with nothing recorded there is no agreement to report. */
   loadShadowDecisions(): readonly ShadowRecord[] {
+    return [];
+  }
+
+  /**
+   * Unknown, not zero.
+   *
+   * Nothing was recorded, so nothing can be said about what was spent. An empty
+   * list would tell a budget it was untouched.
+   */
+  loadSpend(): readonly SpendEntry[] | null {
+    return null;
+  }
+
+  reserveSpend(): ReservationResult {
+    return 'failed';
+  }
+
+  settleSpend(): boolean {
+    return false;
+  }
+
+  spendByModel(): readonly ModelSpend[] {
     return [];
   }
 

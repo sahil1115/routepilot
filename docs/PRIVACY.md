@@ -26,6 +26,7 @@ A local SQLite database, by default at `~/.routepilot/routepilot.sqlite`.
 | `learned_success`    | model id, task type, scope, three numbers                                                      |
 | `predictions`        | predicted probability, actual outcome, source                                                  |
 | `shadow_decisions`   | what an alternative policy would have chosen                                                   |
+| `spend_ledger`       | per run: when it started and finished, its cost, how much of that is estimated, the currency   |
 
 ## What is never stored
 

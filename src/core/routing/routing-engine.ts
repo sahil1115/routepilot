@@ -36,6 +36,7 @@ import {
   type ExplorationPolicy,
 } from '../bandit/exploration-gate.js';
 import { decideExploration } from '../bandit/explorer.js';
+import { describeBudget } from '../budget/period-budgets.js';
 import { CostCalibration } from './cost-calibration.js';
 import { ConstraintEngine, type ConstraintOptions } from './constraint-engine.js';
 import { CostEstimator, estimateLatencySeconds } from './cost-estimator.js';
@@ -214,9 +215,7 @@ export class RoutingEngine {
         ...base,
         selectedModelId: requestedId,
         outcome: 'selected-explicit',
-        budgetExceeded:
-          request.policy.requestBudget !== undefined &&
-          evaluation.cost.expectedTotalToSuccess > request.policy.requestBudget,
+        budgetExceeded: !evaluation.withinBudget,
         overrodeExplicitRequest: false,
         reason: `Using "${requestedId}" because it was explicitly requested.`,
       });
@@ -247,7 +246,7 @@ export class RoutingEngine {
     policy: RoutingPolicy,
     overrode: boolean,
   ): FinishInput {
-    const budget = formatMoney(policy.requestBudget, policy.currency);
+    const budget = describeBudget(policy);
     const threshold = percent(policy.minimumSuccessProbability);
 
     // Spec section 16 orders the remedies: before doing anything drastic,
@@ -276,7 +275,7 @@ export class RoutingEngine {
             budgetExceeded: false,
             overrodeExplicitRequest: overrode,
             reason:
-              `No model reaches the ${threshold} confidence threshold within the ${budget} budget. ` +
+              `No model reaches the ${threshold} confidence threshold within the ${budget}. ` +
               `Configuration allows a fallback, so the best affordable candidate "${best.modelId}" ` +
               `was selected at an estimated ${percent(best.successProbability)} success.`,
           };
@@ -288,7 +287,7 @@ export class RoutingEngine {
             budgetExceeded: false,
             overrodeExplicitRequest: overrode,
             reason:
-              `No model reaches the ${threshold} confidence threshold within the ${budget} budget. ` +
+              `No model reaches the ${threshold} confidence threshold within the ${budget}. ` +
               `The best affordable candidate is "${best.modelId}" at ${percent(best.successProbability)}. ` +
               `Asking how to proceed.`,
           };
@@ -330,7 +329,7 @@ export class RoutingEngine {
           budgetExceeded: !cheapest.withinBudget,
           overrodeExplicitRequest: overrode,
           reason:
-            `No model fits the ${budget} request budget; configuration allows a fallback, so ` +
+            `No model fits the ${budget}; configuration allows a fallback, so ` +
             `"${cheapest.modelId}" was selected at an estimated ` +
             `${formatMoney(cheapest.cost.expectedTotalToSuccess, policy.currency)}.`,
         };
@@ -345,7 +344,7 @@ export class RoutingEngine {
           budgetExceeded: false,
           overrodeExplicitRequest: overrode,
           reason:
-            `No model fits the ${budget} request budget. The cheapest path to success is ` +
+            `No model fits the ${budget}. The cheapest path to success is ` +
             `"${cheapest.modelId}" at an estimated ` +
             `${formatMoney(cheapest.cost.expectedTotalToSuccess, policy.currency)}. ` +
             `Asking before spending it.`,
@@ -365,7 +364,7 @@ export class RoutingEngine {
         outcome: 'stopped',
         budgetExceeded: false,
         overrodeExplicitRequest: overrode,
-        reason: `No model fits the ${budget} request budget; stopping rather than overspending.`,
+        reason: `No model fits the ${budget}; stopping rather than overspending.`,
       };
     }
 
@@ -500,8 +499,14 @@ export class RoutingEngine {
       const meetsThreshold = probability >= policy.minimumSuccessProbability;
       const withinRisk = risk <= policy.maxRisk;
       const withinLatency = latency <= policy.maxLatencySeconds;
+      // A model whose own attempts are free fits any budget, including one that
+      // is used up. Its expected total still counts escalating to a model that
+      // is not, but the runner starts no attempt the budget cannot cover, so
+      // that part is never spent.
       const withinBudget =
-        policy.requestBudget === undefined || cost.expectedTotalToSuccess <= policy.requestBudget;
+        policy.requestBudget === undefined ||
+        cost.expectedTotalToSuccess <= policy.requestBudget ||
+        (cost.initial === 0 && cost.retry === 0);
 
       return {
         modelId: model.id,

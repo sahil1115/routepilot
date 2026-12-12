@@ -52,7 +52,7 @@ what it expects to cost.
 >   outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1692 tests across 93 files**, and `npm run gate` maps every quality-gate
+> - **1730 tests across 96 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**
@@ -190,6 +190,9 @@ node dist/cli/main.js analyze "refactor the auth module"
 # Which models can handle a 300k-token agentic task?
 node dist/cli/main.js models --context 300000 --require agenticExecution
 
+# What has been spent today, this session and this month, and what is left?
+node dist/cli/main.js spend
+
 # Are RoutePilot's own success predictions any good?
 node dist/cli/main.js calibration
 
@@ -227,22 +230,23 @@ Requires Node ≥ 20.11.
 
 ## What is built
 
-| capability                                                                                  | state                                       |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Task classification and progressive repository analysis                                     | working                                     |
-| Expected-cost routing with hard constraints and budgets                                     | working                                     |
-| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `calibration`, `shadow` | working                                     |
-| Failure taxonomy, execution monitor, validation engine                                      | working                                     |
-| Escalation graph with compact handoffs                                                      | working, **fired from a synthetic failure** |
-| Baseline attribution: inherited failures versus ones a run introduced                       | **verified against a real agent**           |
-| Outcome model and local SQLite telemetry                                                    | working                                     |
-| Learning P(success), with calibration safeguards                                            | working, **off by default**                 |
-| Predictions scored against outcomes for calibration                                         | working, **inert until learning is on**     |
-| Shadow policies and a contextual bandit                                                     | working, **off by default**                 |
-| Task runner joining the whole pipeline                                                      | working, driven by `routepilot run`         |
-| VS Code extension                                                                           | **verified in real VS Code 1.136**          |
-| Agent adapters: Claude Code, Cursor                                                         | **verified against the real tool**          |
-| Agent adapters: direct HTTP                                                                 | **verified against the real API**           |
+| capability                                                                                           | state                                       |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Task classification and progressive repository analysis                                              | working                                     |
+| Expected-cost routing with hard constraints and budgets                                              | working                                     |
+| Session, daily and monthly budgets enforced across runs, with `spend` to see them                    | working, needs telemetry on                 |
+| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `spend`, `calibration`, `shadow` | working                                     |
+| Failure taxonomy, execution monitor, validation engine                                               | working                                     |
+| Escalation graph with compact handoffs                                                               | working, **fired from a synthetic failure** |
+| Baseline attribution: inherited failures versus ones a run introduced                                | **verified against a real agent**           |
+| Outcome model and local SQLite telemetry                                                             | working                                     |
+| Learning P(success), with calibration safeguards                                                     | working, **off by default**                 |
+| Predictions scored against outcomes for calibration                                                  | working, **inert until learning is on**     |
+| Shadow policies and a contextual bandit                                                              | working, **off by default**                 |
+| Task runner joining the whole pipeline                                                               | working, driven by `routepilot run`         |
+| VS Code extension                                                                                    | **verified in real VS Code 1.136**          |
+| Agent adapters: Claude Code, Cursor                                                                  | **verified against the real tool**          |
+| Agent adapters: direct HTTP                                                                          | **verified against the real API**           |
 
 ---
 
@@ -270,11 +274,14 @@ The ones that would matter most if you were considering using this:
    only, and a few tokens of plain text — no tool use, no structured output, no
    long or interrupted streams. Every other provider needs its own
    `ProviderProtocol`, and none ships.
-4. **`session`, `daily` and `monthly` budgets are not enforced.** Only `request`
-   is applied, and it bounds what RoutePilot **starts**: an attempt projected
-   past the limit is refused, but an agent already running cannot be stopped
-   mid-task, so an attempt that costs more than projected can overshoot. A run
-   that finished over its limit says so rather than leaving it to an invoice.
+4. **Budgets bound what RoutePilot starts, not what is running.** An attempt
+   projected past the `request`, `session`, `daily` or `monthly` limit is
+   refused, but an agent already running cannot be stopped mid-task, so one that
+   costs more than projected can overshoot. A run that finished over its limit
+   says so rather than leaving it to an invoice. The three wider limits are
+   counted from the local telemetry store: with telemetry off, or on Node older
+   than 22.5, they are not enforced, and a run says so (or is refused, under
+   `"onExceeded": "stop"`).
 5. **Learning is inert in practice.** `run --execute` records outcomes and
    trains the router when `learning.enabled` is set, but a learned estimate is
    only used after `learning.minimumTrainingSamples` outcomes for that model —

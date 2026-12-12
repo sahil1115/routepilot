@@ -13,6 +13,7 @@ import { join } from 'node:path';
 
 import type { PredictionStore } from '../core/types/calibration.js';
 import type { ShadowStore } from '../core/types/shadow.js';
+import type { SpendLedger } from '../core/types/spend.js';
 import type { LearningStore } from '../core/types/learning.js';
 import type { RunAuditStore, TelemetryStore } from '../core/types/telemetry.js';
 import { NullTelemetryStore } from './null-store.js';
@@ -47,7 +48,8 @@ export type LocalStore = TelemetryStore &
   LearningStore &
   PredictionStore &
   ShadowStore &
-  RunAuditStore;
+  RunAuditStore &
+  SpendLedger;
 
 /** Open the configured store, falling back to a no-op store on any problem. */
 export async function openTelemetryStore(options: OpenTelemetryOptions): Promise<LocalStore> {

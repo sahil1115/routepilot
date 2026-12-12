@@ -105,12 +105,12 @@ spending money on an attempt that cannot succeed (spec section 26).
 
 Escalation is bounded by four limits, all taken from configuration:
 
-| limit                   | source                                 |
-| ----------------------- | -------------------------------------- |
-| `maxEscalationsPerTask` | `routing.maxEscalationsPerTask`        |
-| `maxRetriesPerModel`    | `routing.maxRetriesPerModel`           |
-| `maxTotalCost`          | `budgets.request`                      |
-| `maxExecutionTimeMs`    | `routing.maxExecutionTimeMs`, when set |
+| limit                   | source                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------- |
+| `maxEscalationsPerTask` | `routing.maxEscalationsPerTask`                                                          |
+| `maxRetriesPerModel`    | `routing.maxRetriesPerModel`                                                             |
+| `maxTotalCost`          | `budgets.request`, or what a session, daily or monthly budget has left when that is less |
+| `maxExecutionTimeMs`    | `routing.maxExecutionTimeMs`, when set                                                   |
 
 When the strongest model fails, the answer is `stop` with a reason — never an
 infinite climb. A run that exhausts its limits says which limit it hit.

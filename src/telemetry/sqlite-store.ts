@@ -45,6 +45,13 @@ import type {
 } from '../core/types/calibration.js';
 import type { LearnedStats, LearningStore } from '../core/types/learning.js';
 import type { ShadowRecord, ShadowStore } from '../core/types/shadow.js';
+import type {
+  ModelSpend,
+  ReservationResult,
+  SpendEntry,
+  SpendLedger,
+  SpendReservation,
+} from '../core/types/spend.js';
 import type { TaskScope } from '../core/types/features.js';
 import type { TaskType } from '../core/types/task.js';
 import { redactPath, redactSummary } from './redaction.js';
@@ -127,9 +134,17 @@ export interface OpenReport {
   readonly quarantinedTo: string | null;
 }
 
+/**
+ * How long to wait for another process to release the database.
+ *
+ * SQLite's own default is not to wait at all, so two runs at once would lose
+ * records to each other. Writes here take milliseconds; seconds is ample.
+ */
+const BUSY_TIMEOUT_MS = 5_000;
+
 /** Records telemetry to a local SQLite file. */
 export class SqliteTelemetryStore
-  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore, RunAuditStore
+  implements TelemetryStore, LearningStore, PredictionStore, ShadowStore, RunAuditStore, SpendLedger
 {
   readonly enabled = true;
 
@@ -189,6 +204,7 @@ export class SqliteTelemetryStore
     const openAt = (): { db: SqliteDatabase; previousVersion: number; applied: number } => {
       const db = new DatabaseSync(path) as SqliteDatabase;
       try {
+        db.exec(`PRAGMA busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
         // SQLite opens lazily, so constructing the handle proves nothing.
         // Reading the schema is what actually touches the file header and
         // surfaces "file is not a database".
@@ -213,6 +229,11 @@ export class SqliteTelemetryStore
     try {
       opened = openAt();
     } catch (error) {
+      // In use is not corrupt. Moving the file aside because another run held
+      // the lock would throw away a healthy history, and the spending record
+      // budgets are held against along with it.
+      if (isBusy(error)) throw error;
+
       quarantinedTo = quarantine(path);
       options.onProblem?.(
         `The telemetry database could not be opened and was moved to ${quarantinedTo ?? 'nowhere'}; ` +
@@ -919,6 +940,102 @@ export class SqliteTelemetryStore
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Spending
+  // -------------------------------------------------------------------------
+
+  loadSpend(since: number): readonly SpendEntry[] | null {
+    try {
+      return this.#spendSince(since);
+    } catch (error) {
+      this.#onProblem(`Could not read recorded spending: ${describe(error)}`);
+      return null;
+    }
+  }
+
+  reserveSpend(
+    reservation: SpendReservation,
+    since: number,
+    admit: (entries: readonly SpendEntry[]) => boolean,
+  ): ReservationResult {
+    let admitted = false;
+    const written = this.#write(
+      'the spending claim',
+      () => {
+        admitted = admit(this.#spendSince(since));
+        if (!admitted) return;
+        this.#db
+          .prepare(
+            `INSERT INTO spend_ledger
+               (request_id, started_at, settled_at, amount, estimated_amount, currency)
+             VALUES (?,?,NULL,?,?,?)`,
+          )
+          .run(
+            reservation.requestId,
+            reservation.startedAt,
+            reservation.amount,
+            // A projection until the run reports otherwise.
+            reservation.amount,
+            reservation.currency,
+          );
+      },
+      // The write lock is taken before the read, not at the first write. With a
+      // deferred transaction two runs could both read the same headroom.
+      'BEGIN IMMEDIATE',
+    );
+
+    if (!written) return 'failed';
+    return admitted ? 'reserved' : 'refused';
+  }
+
+  settleSpend(requestId: string, amount: number, estimatedAmount: number, at: number): boolean {
+    return this.#write('what the run cost', () => {
+      this.#db
+        .prepare(
+          `UPDATE spend_ledger SET settled_at = ?, amount = ?, estimated_amount = ?
+            WHERE request_id = ?`,
+        )
+        .run(at, amount, estimatedAmount, requestId);
+    });
+  }
+
+  spendByModel(since: number): readonly ModelSpend[] {
+    try {
+      const rows = this.#db
+        .prepare(
+          `SELECT a.model_id, s.currency, COUNT(*) AS attempts, SUM(a.cost) AS amount
+             FROM attempts a JOIN spend_ledger s ON s.request_id = a.request_id
+            WHERE s.started_at >= ?
+            GROUP BY a.model_id, s.currency
+            ORDER BY amount DESC, a.model_id`,
+        )
+        .all(since) as Record<string, unknown>[];
+      return rows.map((row) => ({
+        modelId: String(row['model_id']),
+        attempts: Number(row['attempts']),
+        amount: Number(row['amount']),
+        currency: String(row['currency']),
+      }));
+    } catch (error) {
+      this.#onProblem(`Could not read spending by model: ${describe(error)}`);
+      return [];
+    }
+  }
+
+  #spendSince(since: number): readonly SpendEntry[] {
+    const rows = this.#db
+      .prepare(`SELECT * FROM spend_ledger WHERE started_at >= ? ORDER BY started_at, request_id`)
+      .all(since) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      requestId: String(row['request_id']),
+      startedAt: Number(row['started_at']),
+      settledAt: row['settled_at'] === null ? null : Number(row['settled_at']),
+      amount: Number(row['amount']),
+      estimatedAmount: Number(row['estimated_amount']),
+      currency: String(row['currency']),
+    }));
+  }
+
   close(): void {
     try {
       this.#db.close();
@@ -940,10 +1057,10 @@ export class SqliteTelemetryStore
    * recording nothing. It is also dramatically faster: SQLite commits every
    * unwrapped statement separately, so a 250-row batch paid for 250 commits.
    */
-  #write(what: string, body: () => void): boolean {
+  #write(what: string, body: () => void, begin: 'BEGIN' | 'BEGIN IMMEDIATE' = 'BEGIN'): boolean {
     let open = false;
     try {
-      this.#db.exec('BEGIN');
+      this.#db.exec(begin);
       open = true;
       body();
       this.#db.exec('COMMIT');
@@ -975,18 +1092,45 @@ function quarantine(path: string): string | null {
   }
 }
 
-/** Apply every migration newer than `from`. Returns how many ran. */
+/**
+ * Apply every migration newer than `from`. Returns how many ran.
+ *
+ * In one locked transaction, with the version read again inside it. Two runs
+ * starting together after an upgrade would otherwise both migrate the same
+ * file, and a migration interrupted half-way would leave a schema that no
+ * version number describes.
+ */
 function migrate(db: SqliteDatabase, from: number): number {
-  let applied = 0;
+  if (from >= CURRENT_SCHEMA_VERSION) return 0;
 
-  for (const migration of MIGRATIONS) {
-    if (migration.version <= from) continue;
-    for (const statement of migration.statements) db.exec(statement);
-    db.exec(`PRAGMA user_version = ${String(migration.version)}`);
-    applied += 1;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const current = readVersion(db);
+    let applied = 0;
+    for (const migration of MIGRATIONS) {
+      if (migration.version <= current) continue;
+      for (const statement of migration.statements) db.exec(statement);
+      db.exec(`PRAGMA user_version = ${String(migration.version)}`);
+      applied += 1;
+    }
+    db.exec('COMMIT');
+    return applied;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // A rollback that itself fails must not mask the original cause.
+    }
+    throw error;
   }
+}
 
-  return applied;
+/** Whether SQLite refused because another connection holds the database. */
+function isBusy(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('errcode' in error)) return false;
+  // The low byte is the primary result code: SQLITE_BUSY, SQLITE_LOCKED.
+  const primary = Number(error.errcode) & 0xff;
+  return primary === 5 || primary === 6;
 }
 
 function readVersion(db: SqliteDatabase): number {

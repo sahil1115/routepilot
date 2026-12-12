@@ -173,12 +173,17 @@ describe('the documentation does not overclaim', () => {
     expect(readme).toMatch(/\d{4}-\d{2}-\d{2}/);
   });
 
-  it('names the unenforced budget scopes wherever budgets are described', async () => {
+  it('says when a budget does not bind, wherever budgets are described', async () => {
     // A reader who configures a monthly budget and believes it binds is worse
-    // off than one who was never offered the setting.
+    // off than one who was never offered the setting. The limits are enforced
+    // now, but only where spending is recorded, and never on an agent that is
+    // already running.
     for (const doc of ['docs/CONFIGURATION.md', 'docs/SECURITY.md', 'README.md']) {
-      const contents = await readFile(join(root, doc), 'utf8');
-      expect(contents).toMatch(/not enforced|NOT enforced/);
+      const contents = (await readFile(join(root, doc), 'utf8')).replace(/\s+/g, ' ');
+      expect(contents, doc).toMatch(
+        /telemetry( store)?( is)? off|without it they are not enforced/i,
+      );
+      expect(contents, doc).toMatch(/already running|cannot be stopped/);
     }
   });
 

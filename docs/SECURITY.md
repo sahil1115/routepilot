@@ -209,10 +209,11 @@ Money is a security concern here, because the failure mode is unbounded cost.
 - `--mode` defaults to **production**, which forbids exploration. Forgetting the
   flag can only suppress an experiment, never authorise one. A typo is a hard
   error.
-
-> **`session`, `daily` and `monthly` budgets are validated and displayed but
-> NOT enforced.** Only `request` is applied. This is the most significant known
-> gap on this page.
+- Session, daily and monthly budgets are **enforced** by `run --execute`, across
+  every run that shares a telemetry store. A run claims its projected cost under
+  a database lock before the agent starts, so parallel runs cannot spend the same
+  headroom and an interrupted run still counts. `routepilot spend` shows the
+  totals.
 
 ---
 
@@ -245,9 +246,11 @@ oversights awaiting a patch.
 
 ## Limitations
 
-1. **`session`, `daily` and `monthly` budgets are not enforced.** A long session
-   can exceed them without RoutePilot noticing. Only the per-request budget is
-   applied during a run.
+1. **No budget can stop an agent that is already running.** Limits decide what
+   is started. An attempt that costs more than projected can pass one, and the
+   run says so. Session, daily and monthly budgets also need the telemetry store:
+   without it they are not enforced, and only `"onExceeded": "stop"` refuses to
+   run.
 2. **Redaction is pattern-based.** It catches the credential shapes it knows;
    an unusual format could survive. The real defence is having nowhere to store
    one.

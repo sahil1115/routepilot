@@ -395,6 +395,43 @@ export const MIGRATIONS: readonly Migration[] = [
          ON attempt_usage (usage_accounting)`,
     ],
   },
+  {
+    version: 10,
+    description: 'spend ledger: what each run claimed, then cost, for budgets that span runs',
+    statements: [
+      // Not derivable from `outcomes`, which is written when a run finishes. A
+      // budget has to see money that is being spent right now, by this process
+      // or another, and money spent by a run that was killed before it could
+      // record anything. `settled_at` null means exactly that: the amount is
+      // still the projection the run claimed before it started.
+      `CREATE TABLE IF NOT EXISTS spend_ledger (
+        request_id TEXT PRIMARY KEY,
+        started_at INTEGER NOT NULL,
+        settled_at INTEGER,
+        amount REAL NOT NULL,
+        estimated_amount REAL NOT NULL,
+        currency TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_spend_started ON spend_ledger (started_at)`,
+
+      // Seeded from runs already recorded, so upgrading part-way through a
+      // month does not hand back a budget that has been partly used. An attempt
+      // counts as measured only where its provenance was recorded and says so.
+      // OR IGNORE keeps a second application from undoing a later correction.
+      `INSERT OR IGNORE INTO spend_ledger
+         (request_id, started_at, settled_at, amount, estimated_amount, currency)
+       SELECT o.request_id, o.recorded_at - o.total_latency_ms, o.recorded_at, o.total_cost,
+              COALESCE((
+                SELECT SUM(a.cost) FROM attempts a
+                LEFT JOIN attempt_cost_reconciliation r
+                  ON r.request_id = a.request_id AND r.attempt_index = a.attempt_index
+                WHERE a.request_id = o.request_id
+                  AND r.cost_source IS NOT 'reported-usage'
+              ), 0),
+              o.currency
+         FROM outcomes o`,
+    ],
+  },
 ];
 
 /**

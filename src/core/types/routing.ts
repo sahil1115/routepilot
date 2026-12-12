@@ -9,6 +9,7 @@
 
 import type { ModelExclusion } from './eligibility.js';
 import type { FleetTier, ModelTier } from './model.js';
+import type { BudgetScope } from './spend.js';
 
 /** The thresholds and limits a routing decision must respect. */
 export interface RoutingPolicy {
@@ -20,6 +21,13 @@ export interface RoutingPolicy {
   readonly maxLatencySeconds: number;
   /** Spending limit for this single request. Absent means unlimited. */
   readonly requestBudget?: number | undefined;
+  /**
+   * Which configured limit `requestBudget` came from.
+   *
+   * Set when a session, daily or monthly budget has less left than the request
+   * budget allows. Absent means the request budget itself.
+   */
+  readonly budgetScope?: BudgetScope | undefined;
   /** ISO 4217 currency the budget is denominated in. */
   readonly currency: string;
   /** What to do when nothing satisfies both the budget and the threshold. */

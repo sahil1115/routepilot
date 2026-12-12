@@ -17,6 +17,7 @@
  * refusing or saying so, and to commit anything, ever (principle 13).
  */
 
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -43,8 +44,20 @@ import type { RoutePilotConfig } from '../config/types.js';
 import { GitWorkspaceObserver } from '../infra/git-workspace-observer.js';
 import { NodeCommandRunner } from '../infra/node-command-runner.js';
 import { resolveNpmCommand } from '../infra/npm-command.js';
+import {
+  assessSpend,
+  describeBudget,
+  hasPeriodLimit,
+  isPeriod,
+  ledgerWindowStart,
+  tightestPeriod,
+  type PeriodStatus,
+  type SpendAssessment,
+} from '../core/budget/period-budgets.js';
+import type { ReservationResult, SpendLedger } from '../core/types/spend.js';
 import { block, money, renderTable } from './format.js';
 import type { RouteResult } from './route.js';
+import { describeReset, describeUnknownSpending, periodLimits, renderBudgets } from './spend.js';
 
 /** Why a run did not execute. */
 export type RunRefusal =
@@ -53,7 +66,9 @@ export type RunRefusal =
   | 'no-model'
   | 'unknown-adapter'
   | 'nested-session'
-  | 'budget-exceeded';
+  | 'budget-exceeded'
+  | 'period-budget-spent'
+  | 'spending-unknown';
 
 /** An overspend that was permitted, and by what. */
 export interface PermittedOverspend {
@@ -61,6 +76,8 @@ export interface PermittedOverspend {
   /** Expected total cost to success of the selected model. */
   readonly estimate: number;
   readonly budget: number;
+  /** Set when the budget was what a session, day or month had left. */
+  readonly budgetScope?: RouteResult['decision']['policy']['budgetScope'];
   readonly currency: string;
   /** Configuration said allow, or the user passed `--allow-over-budget`. */
   readonly permittedBy: 'policy' | 'flag';
@@ -112,6 +129,8 @@ export interface RunCommandResult {
    * the rule that was actually applied.
    */
   readonly onBudgetExceeded: RoutePilotConfig['budgets']['onExceeded'];
+  /** The period that had no room when the run tried to claim it. */
+  readonly spentPeriod: PeriodStatus | null;
 }
 
 /** Options for {@link runTask}. */
@@ -148,6 +167,13 @@ export interface RunCommandOptions {
    * (principle 17) — not a degraded one.
    */
   readonly store?: LocalStore | undefined;
+  /**
+   * Where spending is claimed and settled. Defaults to `store`.
+   *
+   * Separate because the dev harness records no telemetry and teaches nothing,
+   * yet spends real money, and a budget has to count it.
+   */
+  readonly ledger?: SpendLedger | undefined;
   /** Reported problems that must not fail the run. */
   readonly onProblem?: ((message: string) => void) | undefined;
 }
@@ -163,13 +189,18 @@ export interface RunCommandOptions {
  */
 export async function runTask(options: RunCommandOptions): Promise<RunCommandResult> {
   const { route, config } = options;
-  const refuse = (refusal: RunRefusal, probes: readonly AdapterProbe[] = []): RunCommandResult => ({
+  const refuse = (
+    refusal: RunRefusal,
+    probes: readonly AdapterProbe[] = [],
+    spentPeriod: PeriodStatus | null = null,
+  ): RunCommandResult => ({
     route,
     probes,
     run: null,
     refusal,
     overspend: null,
     onBudgetExceeded: config.budgets.onExceeded,
+    spentPeriod,
   });
 
   // A decision the router declined is not a failure to report as one. It is a
@@ -282,8 +313,17 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     }),
   });
 
+  // Claimed last, when nothing but the agent is left to start, so no refusal
+  // above can leave a claim behind.
+  const ledger = options.ledger ?? options.store;
+  // Unique across processes, not only across time: parallel runs can start in
+  // the same millisecond and must not share a row.
+  const requestId = `run-${String(Date.now())}-${randomUUID().slice(0, 8)}`;
+  const claim = claimSpend(requestId, options, ledger, overspend !== null);
+  if (claim.refusal !== null) return refuse(claim.refusal, built.probes, claim.period);
+
   const run = await runner.run({
-    requestId: `run-${String(Date.now())}`,
+    requestId,
     task: options.task,
     workspaceRoot: options.workspaceRoot,
     features: route.analysis.features,
@@ -304,6 +344,21 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
   // replaced it. A violation is a programming error, so it throws.
   if (run.decision !== route.decision) {
     throw new Error('run executed a decision other than the one it was given');
+  }
+
+  // The claim becomes what was spent. If the runner threw, or the process was
+  // killed, this line never runs and the projection stands -- deliberately,
+  // because the provider has probably billed for the attempt.
+  if (claim.reserved) {
+    try {
+      ledger?.settleSpend(requestId, run.totalCost, estimatedCost(run), Date.now());
+    } catch (error) {
+      options.onProblem?.(
+        `the run finished but its cost could not be recorded, so its projection still counts: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   // Section 75's final step. Recording is best-effort and deliberately after
@@ -335,7 +390,98 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     refusal: null,
     overspend,
     onBudgetExceeded: config.budgets.onExceeded,
+    spentPeriod: null,
   };
+}
+
+/**
+ * Claim this run's projected cost against the session, daily and monthly
+ * budgets.
+ *
+ * Routing already worked within what those budgets had left. This checks again
+ * under the store's write lock, because another run may have claimed the same
+ * headroom since, and several started together would otherwise all fit.
+ */
+function claimSpend(
+  requestId: string,
+  options: RunCommandOptions,
+  ledger: SpendLedger | undefined,
+  overspendPermitted: boolean,
+): {
+  readonly reserved: boolean;
+  readonly refusal: 'period-budget-spent' | 'spending-unknown' | null;
+  readonly period: PeriodStatus | null;
+} {
+  const { config } = options;
+  const { decision } = options.route;
+  const limits = periodLimits(config);
+  const { currency, onExceeded } = config.budgets;
+  const selected = decision.evaluations.find((e) => e.modelId === decision.selectedModelId);
+  const expected = selected?.cost.expectedTotalToSuccess ?? 0;
+  // Never more than the run is allowed to spend. Only a free model expects to
+  // cost more than its budget, by escalating to one that the budget then stops.
+  const amount = overspendPermitted
+    ? expected
+    : Math.min(expected, decision.policy.requestBudget ?? expected);
+  const now = Date.now();
+  const permitted =
+    overspendPermitted ||
+    onExceeded === 'allow-fallback' ||
+    (onExceeded === 'ask' && options.allowOverBudget === true);
+
+  let period: PeriodStatus | null = null;
+  let result: ReservationResult = 'failed';
+  try {
+    result =
+      ledger?.reserveSpend(
+        { requestId, startedAt: now, amount, currency },
+        ledgerWindowStart(now),
+        (entries) => {
+          const tightest = tightestPeriod(assessSpend(entries, limits, currency, now));
+          if (tightest === null || amount <= tightest.remaining) return true;
+          period = tightest;
+          return permitted;
+        },
+      ) ?? 'failed';
+  } catch {
+    // A store that throws has answered nothing, which is what `failed` means.
+    // Whether that stops the run is the budget's decision below, not the
+    // store's: without a limit to keep, a broken ledger costs nobody anything.
+  }
+
+  if (result === 'refused') return { reserved: false, refusal: 'period-budget-spent', period };
+
+  if (result === 'failed' && hasPeriodLimit(limits)) {
+    // `stop` is a hard limit, and a hard limit nobody can measure against is
+    // not being honoured. The softer settings proceed, and say what they could
+    // not check.
+    if (onExceeded === 'stop') {
+      return { reserved: false, refusal: 'spending-unknown', period: null };
+    }
+    options.onProblem?.(`${describeUnknownSpending(config)}. This run is not counted.`);
+  }
+
+  // Permitted, and not already announced as an overspend by the caller: the
+  // headroom went to another run after this one was routed.
+  if (period !== null && !overspendPermitted) {
+    const { scope, remaining } = period as PeriodStatus;
+    options.onProblem?.(
+      `this run is expected to cost ${money(amount, currency)} with ` +
+        `${money(remaining ?? 0, currency)} left in the ${scope} budget; running it anyway because ` +
+        (onExceeded === 'allow-fallback'
+          ? 'budgets.onExceeded is "allow-fallback".'
+          : '--allow-over-budget was passed.'),
+    );
+  }
+
+  return { reserved: result === 'reserved', refusal: null, period };
+}
+
+/** How much of a run's cost is projected, because the agent did not report it. */
+function estimatedCost(run: RunResult): number {
+  return run.attempts
+    .filter((attempt) => attempt.usage === null || attempt.usageComplete === false)
+    .reduce((sum, attempt) => sum + attempt.cost, 0);
 }
 
 /**
@@ -404,6 +550,7 @@ function overspendOf(
     modelId: decision.selectedModelId,
     estimate: selected?.cost.expectedTotalToSuccess ?? Number.NaN,
     budget,
+    budgetScope: decision.policy.budgetScope,
     currency: decision.policy.currency,
     permittedBy,
   };
@@ -418,18 +565,42 @@ function describeOverBudget(result: RunCommandResult): string {
     selected === undefined
       ? 'an unknown amount'
       : money(selected.cost.expectedTotalToSuccess, currency);
-  const budget = money(decision.policy.requestBudget, currency);
-  return `"${decision.selectedModelId ?? 'none'}" is expected to cost ${estimate} against a request budget of ${budget}`;
+  return (
+    `"${decision.selectedModelId ?? 'none'}" is expected to cost ${estimate} against ` +
+    againstBudget(decision.policy)
+  );
+}
+
+/** "a request budget of X", or "X left in the daily budget". */
+function againstBudget(policy: {
+  readonly requestBudget?: number | undefined;
+  readonly budgetScope?: PermittedOverspend['budgetScope'];
+  readonly currency: string;
+}): string {
+  return isPeriod(policy.budgetScope)
+    ? describeBudget(policy)
+    : `a request budget of ${money(policy.requestBudget, policy.currency)}`;
+}
+
+/** What a rendered run may say about budgets that span runs. */
+export interface RenderRunOptions {
+  readonly config: RoutePilotConfig;
+  readonly spending: SpendAssessment | null;
 }
 
 /** Render what `run` did, or what it would have done. */
-export function renderRun(result: RunCommandResult): string {
+export function renderRun(result: RunCommandResult, options?: RenderRunOptions): string {
   const sections: string[] = [];
 
   if (result.run === null) {
     sections.push(planHeader(result));
     const adapters = adapterSection(result.probes);
     if (adapters !== null) sections.push(adapters);
+    // A refused claim says where the budget stands itself, from a later reading.
+    if (options !== undefined && result.spentPeriod === null) {
+      const budgets = renderBudgets(options.config, options.spending, result.route.decision);
+      if (budgets !== null) sections.push(budgets);
+    }
     sections.push(refusalSection(result));
     return sections.join('\n\n');
   }
@@ -536,6 +707,29 @@ function refusalSection(result: RunCommandResult): string {
               '  budgets.onExceeded is "stop", so this cannot be overridden from the command line.',
             ]),
       ].join('\n');
+    case 'period-budget-spent': {
+      const { spentPeriod } = result;
+      const { decision } = result.route;
+      const { currency } = decision.policy;
+      const selected = decision.evaluations.find((e) => e.modelId === decision.selectedModelId);
+      return [
+        `Cannot execute: ${spentPeriod?.scope ?? 'period'} budget`,
+        `  "${decision.selectedModelId ?? 'none'}" is expected to cost ` +
+          `${money(selected?.cost.expectedTotalToSuccess ?? 0, currency)}, and ` +
+          `${money(spentPeriod?.remaining ?? 0, currency)} of ` +
+          `${money(spentPeriod?.limit ?? 0, currency)} is left.`,
+        `  Another run claimed the difference after this one was routed. Run it again to`,
+        '  route within what remains.',
+        `  ${describeReset(spentPeriod ?? undefined)}`,
+      ].join('\n');
+    }
+    case 'spending-unknown':
+      return [
+        'Cannot execute: spending unknown',
+        '  A session, daily or monthly budget is set and budgets.onExceeded is "stop",',
+        '  but what has been spent so far cannot be read, so the limit cannot be kept.',
+        '  Enable telemetry (it needs Node 22.5 or newer), or set budgets.onExceeded to "ask".',
+      ].join('\n');
     default:
       return '';
   }
@@ -572,7 +766,7 @@ function outcomeSection(
     entries.push([
       'over budget',
       `"${overspend.modelId}" was expected to cost ${money(overspend.estimate, overspend.currency)} ` +
-        `against a request budget of ${money(overspend.budget, overspend.currency)}; executed because ` +
+        `against ${againstBudget({ ...overspend, requestBudget: overspend.budget })}; executed because ` +
         (overspend.permittedBy === 'policy'
           ? 'budgets.onExceeded is "allow-fallback"'
           : '--allow-over-budget was passed'),

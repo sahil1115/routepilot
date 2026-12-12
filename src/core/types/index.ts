@@ -14,3 +14,4 @@ export * from './execution.js';
 export * from './escalation.js';
 export * from './outcome.js';
 export * from './telemetry.js';
+export * from './spend.js';

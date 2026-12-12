@@ -480,18 +480,42 @@ paid — which is why it defaults to on.
 
 An absent limit means "not limited at this scope", never zero.
 
-> **Only `request` is enforced.** `session`, `daily` and `monthly` are validated
-> and displayed and **nothing applies them**. This is a real gap, not a
-> simplification — see [Limitations](#limitations).
-
 `request` bounds two things. At routing time, no model whose expected total
 cost to success exceeds it is selected. At execution time it becomes the cap on
 total spend across every attempt, retry and escalation of the run, and the next
 attempt is not started if it is projected to take the total past it.
 
+`session`, `daily` and `monthly` bound every run together:
+
+| scope     | what counts towards it                                                |
+| --------- | --------------------------------------------------------------------- |
+| `session` | an unbroken stretch of runs; an hour without one starts a new session |
+| `daily`   | runs started since local midnight                                     |
+| `monthly` | runs started since local midnight on the first                        |
+
+Whatever the tightest of them has left becomes the budget for the next task when
+it is less than `request`. The router then does what it does with any budget: it
+prefers a model that fits, so running low moves work to cheaper models before it
+stops work, and a model that costs nothing still runs on a day whose budget is
+gone. `--budget` replaces `request` only; it cannot raise a wider limit.
+
+Each run claims its projected cost before the agent starts, and the claim
+becomes the real cost when it finishes. So runs started in parallel cannot all
+take the same headroom, and a run you interrupt still counts, at its projection.
+
+`routepilot spend` shows where every period stands and what each model cost this
+month.
+
+The totals come from the local telemetry store, which by default is shared by
+every repository on the machine: the limits are yours, not one project's. Give a
+project its own `telemetry.storagePath` to count it separately. **With telemetry
+off, or on Node older than 22.5, there is no record to count against.** Under
+`"onExceeded": "stop"` a run is then refused, because a hard limit cannot be
+kept blind; otherwise it proceeds and says the budgets were not applied.
+
 RoutePilot never silently exceeds a budget. The one way past it is an explicit
-`--model` whose estimate is over the request budget, and `onExceeded` decides
-what happens then:
+`--model` whose estimate is over the request budget, or over what a wider budget
+has left, and `onExceeded` decides what happens then:
 
 | `onExceeded`     | `routepilot run --execute --model X`                                  |
 | ---------------- | --------------------------------------------------------------------- |
@@ -603,7 +627,12 @@ not trusted to widen a limit. See [EXTENSION.md](EXTENSION.md).
 1. **Prices are yours to verify.** The example file's numbers were written from
    public pricing at a point in time and are not checked against any provider.
    A wrong price produces confidently wrong routing.
-2. **`session`, `daily` and `monthly` budgets are not enforced.**
+2. **Session, daily and monthly budgets bound what is started, not what is
+   running.** An agent mid-task cannot be stopped, so a run that costs more than
+   projected can take a period past its limit, and runs in parallel can each do
+   so: they claim projections, not actual costs. Runs recorded before 0.9.10
+   undercounted cached tokens and are counted as recorded. The VS Code extension
+   routes without reading these budgets.
 3. **`priors` are guesses until learning has data**, and learning is off by
    default. Out of the box, every routing decision rests on numbers a human
    typed.

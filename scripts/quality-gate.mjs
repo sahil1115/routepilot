@@ -230,13 +230,10 @@ const CHECKLIST = [
       ['caps total spend'],
       ['over the request budget'],
       ['never lowers the bar'],
+      // 0.9.11: limits that span runs, against a real store and a real process.
+      ['limits the day, not one run'],
+      ['cannot be kept blind'],
     ],
-    verdict: 'PARTIAL',
-    note:
-      'the REQUEST budget is enforced at selection and, since Phase 24, during execution: ' +
-      'it caps total spend across retries and escalations, and an explicit model over it is ' +
-      'refused unless budgets.onExceeded permits. Session, daily and monthly are still ' +
-      'validated and displayed but never applied',
   },
   { item: 'capability filtering works', tests: [['context too large'], ['excludes models']] },
   { item: 'repository analysis works', tests: [['warm cache'], ['level 3']] },
