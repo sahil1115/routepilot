@@ -52,6 +52,11 @@ export const CAPABILITIES: readonly CapabilityStatus[] = [
     detail: 'route and run a task; plans unless --execute is given',
   },
   {
+    command: 'undo',
+    available: true,
+    detail: 'put back what a run changed, keeping your own uncommitted work',
+  },
+  {
     command: 'spend',
     available: true,
     detail: 'show spending against the session, daily and monthly budgets',

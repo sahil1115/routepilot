@@ -52,7 +52,7 @@ what it expects to cost.
 >   outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1730 tests across 96 files**, and `npm run gate` maps every quality-gate
+> - **1746 tests across 98 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**
@@ -193,6 +193,10 @@ node dist/cli/main.js models --context 300000 --require agenticExecution
 # What has been spent today, this session and this month, and what is left?
 node dist/cli/main.js spend
 
+# Put back exactly what the last run changed, and nothing you changed yourself
+node dist/cli/main.js undo --dry-run
+node dist/cli/main.js undo
+
 # Are RoutePilot's own success predictions any good?
 node dist/cli/main.js calibration
 
@@ -230,23 +234,24 @@ Requires Node ≥ 20.11.
 
 ## What is built
 
-| capability                                                                                           | state                                       |
-| ---------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Task classification and progressive repository analysis                                              | working                                     |
-| Expected-cost routing with hard constraints and budgets                                              | working                                     |
-| Session, daily and monthly budgets enforced across runs, with `spend` to see them                    | working, needs telemetry on                 |
-| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `spend`, `calibration`, `shadow` | working                                     |
-| Failure taxonomy, execution monitor, validation engine                                               | working                                     |
-| Escalation graph with compact handoffs                                                               | working, **fired from a synthetic failure** |
-| Baseline attribution: inherited failures versus ones a run introduced                                | **verified against a real agent**           |
-| Outcome model and local SQLite telemetry                                                             | working                                     |
-| Learning P(success), with calibration safeguards                                                     | working, **off by default**                 |
-| Predictions scored against outcomes for calibration                                                  | working, **inert until learning is on**     |
-| Shadow policies and a contextual bandit                                                              | working, **off by default**                 |
-| Task runner joining the whole pipeline                                                               | working, driven by `routepilot run`         |
-| VS Code extension                                                                                    | **verified in real VS Code 1.136**          |
-| Agent adapters: Claude Code, Cursor                                                                  | **verified against the real tool**          |
-| Agent adapters: direct HTTP                                                                          | **verified against the real API**           |
+| capability                                                                                                   | state                                       |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| Task classification and progressive repository analysis                                                      | working                                     |
+| Expected-cost routing with hard constraints and budgets                                                      | working                                     |
+| Session, daily and monthly budgets enforced across runs, with `spend` to see them                            | working, needs telemetry on                 |
+| `undo`: put back what a run changed, leaving your own uncommitted work alone                                 | working, needs a git repository             |
+| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `spend`, `undo`, `calibration`, `shadow` | working                                     |
+| Failure taxonomy, execution monitor, validation engine                                                       | working                                     |
+| Escalation graph with compact handoffs                                                                       | working, **fired from a synthetic failure** |
+| Baseline attribution: inherited failures versus ones a run introduced                                        | **verified against a real agent**           |
+| Outcome model and local SQLite telemetry                                                                     | working                                     |
+| Learning P(success), with calibration safeguards                                                             | working, **off by default**                 |
+| Predictions scored against outcomes for calibration                                                          | working, **inert until learning is on**     |
+| Shadow policies and a contextual bandit                                                                      | working, **off by default**                 |
+| Task runner joining the whole pipeline                                                                       | working, driven by `routepilot run`         |
+| VS Code extension                                                                                            | **verified in real VS Code 1.136**          |
+| Agent adapters: Claude Code, Cursor                                                                          | **verified against the real tool**          |
+| Agent adapters: direct HTTP                                                                                  | **verified against the real API**           |
 
 ---
 

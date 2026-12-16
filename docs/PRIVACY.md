@@ -28,6 +28,13 @@ A local SQLite database, by default at `~/.routepilot/routepilot.sqlite`.
 | `shadow_decisions`   | what an alternative policy would have chosen                                                   |
 | `spend_ledger`       | per run: when it started and finished, its cost, how much of that is estimated, the currency   |
 
+Separately, `routepilot run --execute` keeps a record for `routepilot undo` in
+the repository it ran in, at `.git/routepilot/runs.jsonl`: per run, its id,
+outcome, the models used, and the repository-relative path of each file it
+changed with git object ids for the content before and after. The content itself
+goes into the repository's own object store, which already holds your code. It
+never leaves the repository, and deleting the file erases the record.
+
 ## What is never stored
 
 By default (`privacyMode: "strict"`) RoutePilot does **not** store:

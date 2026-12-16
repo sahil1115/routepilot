@@ -68,6 +68,8 @@ import {
   renderSpend,
 } from './spend.js';
 import { NullTelemetryStore } from '../telemetry/null-store.js';
+import { UndoError } from '../infra/run-snapshot.js';
+import { applyUndo, listRuns, planUndo, renderRunList, renderUndo } from './undo.js';
 import { buildStatus, CAPABILITIES, renderStatus } from './status.js';
 
 export { EXIT_ERROR, EXIT_NO_MODEL, EXIT_OK, EXIT_UNVERIFIED, EXIT_USAGE };
@@ -98,6 +100,7 @@ const VALUE_FLAGS = new Set([
   'mode',
   'adapter',
   'force-escalation',
+  'run',
 ]);
 
 const USAGE = `${PRODUCT_NAME} — choose the cheapest path to success.
@@ -112,6 +115,7 @@ Usage:
   routepilot providers [options]    List configured providers
   routepilot config validate        Validate the configuration and report problems
   routepilot status                 Show configuration, policy and what is available
+  routepilot undo                   Put back what the last run changed, keeping your own edits
   routepilot spend                  Show what has been spent against each budget
   routepilot calibration            Report whether success predictions can be believed
   routepilot shadow                 Compare the live policy against alternatives
@@ -144,6 +148,13 @@ Options for "run":
   --force-escalation <type> Dev harness: model-weakness, provider-failure, tool-failure
   --allow-over-budget     With --execute: run an explicitly requested model past
                           any budget when budgets.onExceeded is "ask"
+
+Options for "undo":
+  --list                  Show recent runs that can be undone
+  --run <id>              Undo this run rather than the most recent
+  --dry-run               Say what would change, and change nothing
+  --force                 Also restore files edited since the run; your version
+                          is saved first and the command to recover it printed
 
 Eligibility filters (for "models"):
   --context <tokens>      Input tokens the request must fit
@@ -224,6 +235,8 @@ export async function run(argv: readonly string[], io: CliIO): Promise<number> {
         return await commandStatus(args, io);
       case 'spend':
         return await commandSpend(args, io);
+      case 'undo':
+        return await commandUndo(args, io);
       case 'calibration':
         return await commandCalibration(args, io);
       case 'shadow':
@@ -325,7 +338,7 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
     // Recording stays gated on execution: a plan changes nothing and has
     // nothing to say. Reading, above, is not gated -- an accurate plan wants
     // the measured prices too.
-    ...(args.execute ? { store, ledger } : {}),
+    ...(args.execute ? { store, ledger, recordChanges: true } : {}),
     onProblem: (message) => {
       io.err(`Note: ${message}`);
     },
@@ -614,6 +627,79 @@ async function commandProviders(args: CliArgs, io: CliIO): Promise<number> {
   io.out(`Configured providers (${String(providers.size)})`);
   io.out(renderProviderTable(providers.list()));
   return EXIT_OK;
+}
+
+/**
+ * `routepilot undo`.
+ *
+ * Writes only the files a recorded run changed, and only those still exactly as
+ * the run left them, unless `--force`.
+ */
+async function commandUndo(args: CliArgs, io: CliIO): Promise<number> {
+  const root = args.root ?? process.cwd();
+  try {
+    if (args.flags.has('list')) {
+      io.out(
+        args.flags.has('json')
+          ? JSON.stringify({ runs: await listRuns(root) }, null, 2)
+          : await renderRunList(root),
+      );
+      return EXIT_OK;
+    }
+
+    const plan = await planUndo(root, args.run);
+    // Already undone is reported, not undone again: nothing is written, and the
+    // run is not recorded as reverted a second time.
+    const settled = plan.files.every((file) => file.state === 'already-undone');
+    const dryRun = args.flags.has('dry-run') || settled;
+    const result = dryRun ? null : await applyUndo(root, plan, { force: args.flags.has('force') });
+
+    if (result !== null) await recordReverted(args, root, plan.record.requestId, io);
+
+    io.out(
+      args.flags.has('json')
+        ? JSON.stringify({ plan, result }, null, 2)
+        : renderUndo(plan, result, { dryRun }),
+    );
+    return EXIT_OK;
+  } catch (error) {
+    if (!(error instanceof UndoError)) throw error;
+    io.err(`Cannot undo: ${error.message}`);
+    return EXIT_ERROR;
+  }
+}
+
+/**
+ * Note in telemetry that the user reverted the run.
+ *
+ * Best-effort, and only a record: the strongest signal a user gives about a
+ * run, kept for the day the outcome model reads it. Learning does not yet.
+ */
+async function recordReverted(
+  args: CliArgs,
+  root: string,
+  requestId: string,
+  io: CliIO,
+): Promise<void> {
+  try {
+    const loaded = await loadConfig({
+      ...(args.config === undefined ? {} : { explicitPath: args.config }),
+      cwd: root,
+      allowBundledExample: true,
+    });
+    const { telemetry } = loaded.config;
+    const store = await openTelemetryStore({
+      enabled: telemetry.enabled,
+      ...(telemetry.storagePath === undefined ? {} : { storagePath: telemetry.storagePath }),
+      workspaceRoot: root,
+    });
+    store.recordUserSignal({ requestId, signal: 'reverted', at: Date.now() });
+    store.close();
+  } catch (error) {
+    io.err(
+      `Note: the undo is done, but it could not be noted in telemetry: ${describeError(error)}`,
+    );
+  }
 }
 
 /**
@@ -924,6 +1010,8 @@ interface CliArgs {
   readonly optIn: readonly string[];
   readonly noDegraded: boolean;
   readonly adapter: string | undefined;
+  /** `--run`: which recorded run `undo` acts on. */
+  readonly run: string | undefined;
   readonly forceEscalation: ForcedFailure | undefined;
   /** Whether the user explicitly asked for execution. Defaults to false. */
   readonly execute: boolean;
@@ -968,6 +1056,7 @@ function parseCli(argv: readonly string[]): CliArgs {
     optIn: listValue(parsed, 'opt-in'),
     noDegraded: parsed.flags.has('no-degraded'),
     adapter: singleValue(parsed, 'adapter'),
+    run: singleValue(parsed, 'run'),
     forceEscalation: forcedFailureValue(singleValue(parsed, 'force-escalation')),
     execute: parsed.flags.has('execute'),
     allowOverBudget: parsed.flags.has('allow-over-budget'),

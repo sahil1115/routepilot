@@ -116,6 +116,24 @@ the validation that decision controls.
 A workspace that is not a git repository yields **unknown**, not "nothing
 changed", and the run falls back to what the agent reported.
 
+## Undoing a run
+
+`routepilot run --execute` records what the run changed so `routepilot undo`
+can put it back. Before the agent starts, the content of every file that
+already differs from HEAD is saved with `git hash-object -w`; afterwards the
+same is done for everything that differs now, or that a commit made during the
+run touched. Those are loose objects in the repository's own object store, and
+the list of runs (the last 20) is kept in `.git/routepilot/runs.jsonl`. Nothing
+is committed, staged, reset or checked out, and no ref is created.
+
+Undo writes only the files the run changed, and only while each still holds
+exactly what the run left. If any was edited since, nothing is written unless
+`--force` is given, and then what is there is saved first and the command to
+recover it is printed. A path in the record that resolves outside the
+repository is refused. Ignored files are never looked at, and neither is the
+telemetry store when it is kept inside the repository. A commit the agent made
+is reported, with the `git reset --soft` that would drop it, but not undone.
+
 ---
 
 ## Command timeouts
@@ -262,6 +280,13 @@ oversights awaiting a patch.
 5. **Baseline validation is not established to be side-effect free.** It runs the
    workspace's own build and test commands an extra time per task, and whatever
    those commands do, they do twice. See above.
+6. **Undo cannot restore everything.** Files over 20 MB, symlinks and anything
+   other than a plain file are listed as not restored. Saved content is
+   unreferenced, so `git gc` may remove it after about two weeks; undo then
+   stops before writing anything. Changes made outside the workspace, or to
+   ignored files, are not recorded at all. A restored file is written as git
+   would check it out, so its line endings follow your git settings rather than
+   whatever the file had before.
 
 Two entries were removed once the evidence contradicted them: both agent
 adapters have been verified against their real tools, and the VS Code extension

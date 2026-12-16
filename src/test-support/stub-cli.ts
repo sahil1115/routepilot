@@ -30,6 +30,12 @@ export interface StubBehaviour {
   readonly ignoreSigterm?: boolean | undefined;
   /** Write the received argv to this file, so argument passing can be asserted. */
   readonly recordArgsTo?: string | undefined;
+  /**
+   * Files to write in the working directory when given a task, as an agent
+   * editing the workspace would: path to content, or null to delete. Not on a
+   * `--version` probe.
+   */
+  readonly writeFiles?: Readonly<Record<string, string | null>> | undefined;
 }
 
 /**
@@ -70,6 +76,19 @@ if (behaviour.recordArgsTo) {
   await import('node:fs/promises').then((fs) =>
     fs.writeFile(behaviour.recordArgsTo, JSON.stringify(args), 'utf8'),
   );
+}
+
+if (behaviour.writeFiles && !args.includes('--version')) {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  for (const [file, content] of Object.entries(behaviour.writeFiles)) {
+    if (content === null) {
+      await fs.rm(file, { force: true });
+    } else {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, content, 'utf8');
+    }
+  }
 }
 
 if (behaviour.ignoreSigterm) {

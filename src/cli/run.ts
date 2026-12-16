@@ -19,7 +19,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { AgentRegistry } from '../adapters/registry.js';
 import { RegistryExecutor } from '../adapters/executor.js';
@@ -58,6 +58,13 @@ import type { ReservationResult, SpendLedger } from '../core/types/spend.js';
 import { block, money, renderTable } from './format.js';
 import type { RouteResult } from './route.js';
 import { describeReset, describeUnknownSpending, periodLimits, renderBudgets } from './spend.js';
+import {
+  captureBaseline,
+  recordRunChanges,
+  type RunBaseline,
+  type RunRecord,
+} from '../infra/run-snapshot.js';
+import { undoHint } from './undo.js';
 
 /** Why a run did not execute. */
 export type RunRefusal =
@@ -131,6 +138,8 @@ export interface RunCommandResult {
   readonly onBudgetExceeded: RoutePilotConfig['budgets']['onExceeded'];
   /** The period that had no room when the run tried to claim it. */
   readonly spentPeriod: PeriodStatus | null;
+  /** What the run changed, recorded so `routepilot undo` can put it back. */
+  readonly changes: RunRecord | null;
 }
 
 /** Options for {@link runTask}. */
@@ -174,6 +183,14 @@ export interface RunCommandOptions {
    * yet spends real money, and a budget has to count it.
    */
   readonly ledger?: SpendLedger | undefined;
+  /**
+   * Record what the run changes, so `routepilot undo` can put it back.
+   *
+   * Opt-in, because it writes beside the workspace's repository: the CLI asks
+   * for it, and a test that drives `runTask` against a scratch directory does
+   * not want a record written into whatever repository encloses it.
+   */
+  readonly recordChanges?: boolean | undefined;
   /** Reported problems that must not fail the run. */
   readonly onProblem?: ((message: string) => void) | undefined;
 }
@@ -201,6 +218,7 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     overspend: null,
     onBudgetExceeded: config.budgets.onExceeded,
     spentPeriod,
+    changes: null,
   });
 
   // A decision the router declined is not a failure to report as one. It is a
@@ -322,6 +340,10 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
   const claim = claimSpend(requestId, options, ledger, overspend !== null);
   if (claim.refusal !== null) return refuse(claim.refusal, built.probes, claim.period);
 
+  // Captured as late as possible -- after every refusal, before the agent and
+  // the baseline checks run -- and never allowed to stop the run.
+  const baseline = options.recordChanges === true ? await capture(options) : null;
+
   const run = await runner.run({
     requestId,
     task: options.task,
@@ -391,7 +413,47 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     overspend,
     onBudgetExceeded: config.budgets.onExceeded,
     spentPeriod: null,
+    changes: baseline === null ? null : await recordChanges(baseline, run, options),
   };
+}
+
+async function capture(options: RunCommandOptions): Promise<RunBaseline | null> {
+  try {
+    const store = options.config.telemetry.storagePath;
+    return await captureBaseline(options.workspaceRoot, {
+      // The telemetry store, when someone keeps it inside the repository: undo
+      // must not roll back the record of the run it undoes.
+      exclude: store === undefined ? [] : [resolve(store)],
+    });
+  } catch (error) {
+    options.onProblem?.(
+      `the workspace could not be captured, so this run cannot be undone: ${describeError(error)}`,
+    );
+    return null;
+  }
+}
+
+async function recordChanges(
+  baseline: RunBaseline,
+  run: RunResult,
+  options: RunCommandOptions,
+): Promise<RunRecord | null> {
+  try {
+    return await recordRunChanges(baseline, {
+      requestId: run.requestId,
+      outcome: run.outcome,
+      models: [...new Set(run.attempts.map((attempt) => attempt.modelId))],
+    });
+  } catch (error) {
+    options.onProblem?.(
+      `what this run changed could not be recorded, so it cannot be undone: ${describeError(error)}`,
+    );
+    return null;
+  }
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -606,7 +668,7 @@ export function renderRun(result: RunCommandResult, options?: RenderRunOptions):
   }
 
   const currency = currencyFor(result);
-  sections.push(outcomeSection(result.run, currency, result.overspend));
+  sections.push(outcomeSection(result.run, currency, result.overspend, result.changes));
   sections.push(attemptsSection(result.run, currency));
 
   if (result.run.escalations.length > 0) sections.push(escalationSection(result.run));
@@ -739,6 +801,7 @@ function outcomeSection(
   run: RunResult,
   currency: string,
   overspend: PermittedOverspend | null,
+  changes: RunRecord | null,
 ): string {
   const entries: [string, string][] = [
     ['status', run.outcome],
@@ -786,6 +849,8 @@ function outcomeSection(
   }
   // Only present when the run stopped to ask something (spec section 30).
   if (run.question !== null) entries.push(['question', run.question]);
+  const undo = undoHint(changes);
+  if (undo !== null) entries.push(['undo', undo]);
 
   return `Outcome
 ${block(entries)}`;

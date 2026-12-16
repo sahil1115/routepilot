@@ -199,6 +199,10 @@ Both items left open here have since landed: estimated-versus-actual cost is
 recorded per attempt, and session, daily and monthly budgets are enforced across
 runs since 0.9.11, with `routepilot spend` to read them.
 
+Since 0.9.12, `routepilot undo` puts back what a run changed: only the files the
+run itself touched, only while they still hold what it left, and never the
+user's own uncommitted work. See [SECURITY.md](SECURITY.md#undoing-a-run).
+
 ---
 
 ## Phase 5 — Agent adapters (complete, but unverified)
