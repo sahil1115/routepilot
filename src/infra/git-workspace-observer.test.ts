@@ -11,7 +11,7 @@ import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { NodeCommandRunner } from './node-command-runner.js';
 import { GitWorkspaceObserver } from './git-workspace-observer.js';
@@ -21,6 +21,7 @@ const runner = new NodeCommandRunner();
 const observer = new GitWorkspaceObserver(runner);
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10 })),
   );
@@ -85,8 +86,29 @@ describe('observing a workspace through git', () => {
 
   it('reports unknown, not empty, outside a repository', async () => {
     const dir = await plainDirectory();
+    // The temporary directory may itself be inside a repository -- a home
+    // directory someone ran `git init` in -- and git looks upwards. Stop it at
+    // the directory's parent, so this asks about the directory and nothing
+    // else. Without it, this passed on such a machine only by timing out.
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', tmpdir());
 
     expect(await observer.snapshot(dir)).toBeNull();
+  });
+
+  it('looks only inside the workspace, not the repository around it', async () => {
+    const outer = await repository();
+    const workspace = join(outer, 'packages', 'app');
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, 'index.ts'), 'export {};\n', 'utf8');
+    await writeFile(join(outer, 'elsewhere.txt'), 'not the workspace\n', 'utf8');
+
+    const before = await observer.snapshot(workspace);
+    expect([...(before?.entries.keys() ?? [])]).toEqual(['packages/app/index.ts']);
+
+    await writeFile(join(outer, 'a.txt'), 'changed outside\n', 'utf8');
+    await writeFile(join(workspace, 'new.ts'), 'export {};\n', 'utf8');
+
+    expect(await observer.changedSince(workspace, before!)).toEqual(['packages/app/new.ts']);
   });
 
   it('sees a change made against an already dirty tree', async () => {

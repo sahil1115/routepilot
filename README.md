@@ -52,7 +52,7 @@ what it expects to cost.
 >   outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1746 tests across 98 files**, and `npm run gate` maps every quality-gate
+> - **1752 tests across 99 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**

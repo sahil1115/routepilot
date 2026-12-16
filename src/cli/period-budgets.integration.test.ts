@@ -36,9 +36,8 @@ beforeEach(async () => {
   vi.stubEnv('CLAUDECODE', '');
   dir = await mkdtemp(join(tmpdir(), 'routepilot-period-'));
   await writeFile(join(dir, 'index.ts'), 'export const x = 1;\n', 'utf8');
-  // Its own repository, so observing the workspace reads this directory. Without
-  // one, git looks upwards, and on a machine whose home directory is a
-  // repository it would scan all of that instead.
+  // Its own repository, so observing the workspace does not depend on whether
+  // some directory above the temporary one happens to be a repository.
   await promisify(execFile)('git', ['init', '--quiet'], { cwd: dir });
   agent = await createStubCommand({
     recordArgsTo: join(dir, 'started.json'),

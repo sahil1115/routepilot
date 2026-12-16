@@ -10,7 +10,7 @@
  * streaming process runner rather than sharing it.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 
 import type { CommandOutcome, CommandRequest, CommandRunnerPort } from '../core/ports.js';
 
@@ -27,12 +27,14 @@ export class NodeCommandRunner implements CommandRunnerPort {
 
   run(request: CommandRequest): Promise<CommandOutcome> {
     return new Promise((resolve) => {
-      execFile(
+      // The timeout is kept here rather than handed to `execFile`, whose own
+      // kills only the process it started. See `killTree`.
+      let timedOut = false;
+      const child = execFile(
         request.command,
         [...request.args],
         {
           cwd: request.cwd,
-          timeout: request.timeoutMs,
           maxBuffer: this.#maxBuffer,
           windowsHide: true,
           // No implicit shell, ever. Arguments stay arguments.
@@ -44,17 +46,19 @@ export class NodeCommandRunner implements CommandRunnerPort {
           windowsVerbatimArguments: request.windowsPreQuoted === true,
         },
         (error, stdout, stderr) => {
-          if (error === null) {
+          clearTimeout(timer);
+          if (error === null && !timedOut) {
             resolve({ started: true, exitCode: 0, stdout, stderr, timedOut: false });
             return;
           }
 
-          const failure = error as Error & {
+          const failure = (error ??
+            new Error(`timed out after ${String(request.timeoutMs)} ms`)) as Error & {
             code?: number | string;
             killed?: boolean;
             signal?: string | null;
           };
-          const timedOut = failure.killed === true || failure.signal === 'SIGTERM';
+          const killed = timedOut || failure.killed === true || failure.signal === 'SIGTERM';
 
           // A string `code` (ENOENT, EINVAL) means the process never started;
           // a numeric one means it ran and exited non-zero.
@@ -62,13 +66,49 @@ export class NodeCommandRunner implements CommandRunnerPort {
 
           resolve({
             started,
-            exitCode: typeof failure.code === 'number' ? failure.code : null,
+            // A command that was killed did not exit with a verdict of its own,
+            // whatever code the kill left behind.
+            exitCode: !killed && typeof failure.code === 'number' ? failure.code : null,
             stdout,
             stderr: stderr === '' ? failure.message : stderr,
-            timedOut,
+            timedOut: killed,
           });
         },
       );
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, request.timeoutMs);
     });
   }
+}
+
+/**
+ * Stop a command and everything it started.
+ *
+ * On Windows, killing the process that was spawned is often not enough to stop
+ * the work. `git` there is Git for Windows' `cmd\git.exe`, a launcher that runs
+ * the real `git.exe` as its child; `npm` and test runners start trees of their
+ * own. Killing only the top leaves the rest running, and still holding the
+ * output pipes, so the command neither stops nor reports that it has: a
+ * `git status` that timed out went on scanning, with nothing left to stop it.
+ * `taskkill /T` ends the whole tree.
+ *
+ * Elsewhere the process is sent SIGTERM, as `execFile`'s own timeout did.
+ */
+function killTree(child: ChildProcess): void {
+  if (process.platform !== 'win32' || child.pid === undefined) {
+    child.kill('SIGTERM');
+    return;
+  }
+  execFile(
+    'taskkill',
+    ['/pid', String(child.pid), '/T', '/F'],
+    { windowsHide: true, shell: false },
+    (error) => {
+      // taskkill missing or refused: the direct child at least.
+      if (error !== null) child.kill();
+    },
+  );
 }

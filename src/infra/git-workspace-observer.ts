@@ -61,7 +61,12 @@ export class GitWorkspaceObserver implements WorkspaceObserverPort {
   async #status(workspaceRoot: string): Promise<ReadonlyMap<string, string> | null> {
     const outcome = await this.#runner.run({
       command: 'git',
-      args: ['status', '--porcelain', '--untracked-files=all'],
+      // `-- .`: the workspace and nothing above it. A workspace inside a much
+      // larger repository -- a monorepo package, or a home directory someone
+      // ran `git init` in -- would otherwise have that whole repository walked
+      // for untracked files, twice per attempt, and report changes elsewhere
+      // in it as the agent's.
+      args: ['status', '--porcelain', '--untracked-files=all', '--', '.'],
       cwd: workspaceRoot,
       timeoutMs: this.#timeoutMs,
     });

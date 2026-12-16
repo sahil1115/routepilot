@@ -104,9 +104,11 @@ request by the caller that knows why it is safe.
 ## Observing what changed
 
 Before and after each attempt RoutePilot runs `git status --porcelain
---untracked-files=all` in the workspace, as argv and never through a shell, and
-compares the two listings. Nothing is read, written or committed; the only
-information taken is which paths differ.
+--untracked-files=all -- .` in the workspace, as argv and never through a shell,
+and compares the two listings. Nothing is read, written or committed; the only
+information taken is which paths differ. The `-- .` keeps it to the workspace: a
+workspace inside a larger repository, such as a monorepo package or a home
+directory that is itself a repository, does not have the rest of it scanned.
 
 It is there because an agent's own list of changed files comes from its tool
 events, and an edit made through a shell command appears in none of them — so a
@@ -144,7 +146,15 @@ distinction is preserved all the way into the outcome score, because a check
 that could not run must not count against a model. A command that starts and is
 then killed without an exit code is treated the same way.
 
-This paragraph described an intention rather than the behaviour until
+On Windows, a command that runs past its timeout is stopped along with
+everything it started, with `taskkill /T /F`. Killing only the process
+RoutePilot spawned leaves its children running, which is how a timed-out
+`git status` (Git for Windows' `git.exe` is a launcher for the real one) used
+to keep scanning after RoutePilot had given up on it. Elsewhere the command is
+sent SIGTERM, and only it: a validation command on Linux or macOS that leaves
+background processes of its own can still outlive its timeout.
+
+The first paragraph described an intention rather than the behaviour until
 2026-09-18: `ValidationEngine` reported a timeout as a failing check, so a
 hanging acceptance command could be classified as model weakness, buy an
 escalation and train the router. The promise and the code now agree, and
