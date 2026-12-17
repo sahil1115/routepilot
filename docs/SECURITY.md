@@ -146,13 +146,24 @@ distinction is preserved all the way into the outcome score, because a check
 that could not run must not count against a model. A command that starts and is
 then killed without an exit code is treated the same way.
 
-On Windows, a command that runs past its timeout is stopped along with
-everything it started, with `taskkill /T /F`. Killing only the process
-RoutePilot spawned leaves its children running, which is how a timed-out
-`git status` (Git for Windows' `git.exe` is a launcher for the real one) used
-to keep scanning after RoutePilot had given up on it. Elsewhere the command is
-sent SIGTERM, and only it: a validation command on Linux or macOS that leaves
-background processes of its own can still outlive its timeout.
+A command that runs past its timeout is stopped along with everything it
+started. Killing only the process RoutePilot spawned leaves its children
+running: that is how a timed-out `git status` used to keep scanning after
+RoutePilot had given up on it, because Git for Windows' `git.exe` is a launcher
+for the real one, and `npm` and test runners start trees of their own.
+
+- **Windows:** `taskkill /T /F` on the command.
+- **Linux and macOS:** the command is paused with SIGSTOP so it cannot start
+  anything more; everything under it is found from the process table (`ps`, or
+  `/proc` on a Linux without it); all of it is sent SIGTERM and resumed, so a
+  process that handles the signal can clean up; and whatever is still running
+  two seconds later is sent SIGKILL. The command is deliberately not given a
+  process group of its own: Ctrl-C in a terminal reaches only the foreground
+  group, and a command outside it would outlive RoutePilot.
+
+A process that has already left the tree cannot be found this way: one that
+made itself a daemon, or whose parent exited before the timeout and left it to
+the system.
 
 The first paragraph described an intention rather than the behaviour until
 2026-09-18: `ValidationEngine` reported a timeout as a failing check, so a

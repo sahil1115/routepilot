@@ -71,38 +71,115 @@ describe('running a command', () => {
     expect(outcome).toMatchObject({ started: true, exitCode: null, timedOut: true });
     expect(Date.now() - started).toBeLessThan(5_000);
   });
+});
 
-  // The Windows case. `git` there is Git for Windows' launcher, which runs the
-  // real `git.exe` as its child, and killing the launcher alone left the scan
-  // running. `cmd.exe` stands in for the launcher: like it, and unlike Node, it
-  // does not take its children down when it is killed.
-  it.runIf(process.platform === 'win32')(
-    'stops what the command started, not only the command',
+describe('stopping everything a command started', () => {
+  /**
+   * A launcher that runs `script` as its child and does not take that child
+   * down when it is killed, as Git for Windows' `git.exe` launcher does not.
+   * `cmd.exe` on Windows; `sh` elsewhere, with a command after the child's so
+   * that it does not simply become the child by `exec`.
+   */
+  function launch(script: string, ...args: string[]) {
+    if (process.platform === 'win32') {
+      return { command: 'cmd.exe', args: ['/d', '/c', process.execPath, script, ...args] };
+    }
+    const quoted = [process.execPath, script, ...args].map((arg) => `'${arg}'`).join(' ');
+    return { command: '/bin/sh', args: ['-c', `${quoted}; exit 0`] };
+  }
+
+  async function scratch(script: string): Promise<{ dir: string; path: string }> {
+    const dir = await mkdtemp(join(tmpdir(), 'routepilot-tree-'));
+    dirs.push(dir);
+    const path = join(dir, 'child.cjs');
+    await writeFile(path, script);
+    return { dir, path };
+  }
+
+  async function pidIn(file: string): Promise<number> {
+    const pid = Number(await readFile(file, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    return pid;
+  }
+
+  it('stops what the command started, not only the command', async () => {
+    const { dir, path } = await scratch(
+      "require('node:fs').writeFileSync(process.argv[2], String(process.pid));\n" +
+        'setInterval(() => {}, 1000);\n',
+    );
+    const pidFile = join(dir, 'child.pid');
+
+    const outcome = await runner.run({ ...launch(path, pidFile), cwd: dir, timeoutMs: 1_500 });
+    expect(outcome.timedOut).toBe(true);
+
+    const pid = await pidIn(pidFile);
+    const stopped = await eventually(() => !alive(pid));
+    if (!stopped) process.kill(pid, 'SIGKILL');
+    expect(stopped).toBe(true);
+  }, 20_000);
+
+  it.runIf(process.platform !== 'win32')(
+    'kills outright a child that ignores being asked to stop',
     async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'routepilot-tree-'));
-      dirs.push(dir);
-      const script = join(dir, 'hang.cjs');
-      const pidFile = join(dir, 'child.pid');
-      await writeFile(
-        script,
-        "require('node:fs').writeFileSync(process.argv[2], String(process.pid));\n" +
+      const { dir, path } = await scratch(
+        "process.on('SIGTERM', () => {});\n" +
+          "require('node:fs').writeFileSync(process.argv[2], String(process.pid));\n" +
           'setInterval(() => {}, 1000);\n',
       );
+      const pidFile = join(dir, 'child.pid');
 
-      const outcome = await runner.run({
-        command: 'cmd.exe',
-        args: ['/d', '/c', process.execPath, script, pidFile],
-        cwd: dir,
-        timeoutMs: 1_500,
-      });
+      const outcome = await runner.run({ ...launch(path, pidFile), cwd: dir, timeoutMs: 1_500 });
       expect(outcome.timedOut).toBe(true);
 
-      const pid = Number(await readFile(pidFile, 'utf8'));
-      expect(pid).toBeGreaterThan(0);
-      const stopped = await eventually(() => !alive(pid));
-      if (!stopped) process.kill(pid);
+      const pid = await pidIn(pidFile);
+      const stopped = await eventually(() => !alive(pid), 8_000);
+      if (!stopped) process.kill(pid, 'SIGKILL');
       expect(stopped).toBe(true);
     },
     20_000,
   );
+
+  it.runIf(process.platform !== 'win32')(
+    'lets a command that handles the signal clean up, though it was paused first',
+    async () => {
+      const { dir, path } = await scratch(
+        "const fs = require('node:fs');\n" +
+          "process.on('SIGTERM', () => { fs.writeFileSync(process.argv[2], 'cleaned up'); process.exit(0); });\n" +
+          'setInterval(() => {}, 1000);\n',
+      );
+      const marker = join(dir, 'cleaned');
+
+      const outcome = await runner.run({
+        command: process.execPath,
+        args: [path, marker],
+        cwd: dir,
+        timeoutMs: 1_000,
+      });
+
+      expect(outcome.timedOut).toBe(true);
+      expect(await readFile(marker, 'utf8')).toBe('cleaned up');
+    },
+    20_000,
+  );
+
+  // Why the tree is found from the process table rather than by starting the
+  // command in a process group of its own: Ctrl-C in a terminal reaches only
+  // the foreground group, and a command outside it would outlive RoutePilot.
+  it.runIf(process.platform !== 'win32')('leaves the command where Ctrl-C reaches it', async () => {
+    const ours = await runner.run({
+      command: 'ps',
+      args: ['-o', 'pgid=', '-p', String(process.pid)],
+      cwd: tmpdir(),
+      timeoutMs: 5_000,
+    });
+    const theirs = await runner.run({
+      command: '/bin/sh',
+      args: ['-c', 'ps -o pgid= -p $$'],
+      cwd: tmpdir(),
+      timeoutMs: 5_000,
+    });
+
+    expect(theirs.stdout.trim()).not.toBe('');
+    expect(theirs.stdout.trim()).toBe(ours.stdout.trim());
+  });
 });
