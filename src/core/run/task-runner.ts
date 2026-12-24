@@ -50,6 +50,7 @@ import { ExecutionMonitor } from '../execution/monitor.js';
 import { FailureClassifier } from '../execution/failure-classifier.js';
 import { StruggleMonitor } from '../execution/struggle.js';
 import { EscalationEngine, DEFAULT_ESCALATION_LIMITS } from '../escalation/escalation-engine.js';
+import { reportFailures } from '../escalation/failure-report.js';
 import type { EscalationLimits } from '../types/escalation.js';
 import { OutcomeRecorder, emptyOutcome } from '../outcome/outcome-recorder.js';
 import { attributableEvidence } from '../outcome/attributable-evidence.js';
@@ -236,6 +237,15 @@ export class TaskRunner {
     // attempts old, which is exactly the false attribution this all exists to
     // stop. Tracked separately, and allowed to become unknown.
     let priorObservation: ValidationReport | undefined = baseline;
+    // The state the *current model* began in. A model retried over its own
+    // damage did not inherit it: compared with what its first try left behind,
+    // a suite it broke and then failed to repair would read as one that was
+    // already broken when it arrived.
+    let modelStart: ValidationReport | undefined = baseline;
+    let isFirstModel = true;
+    // What the checks said about the workspace as it now is, for the next
+    // attempt to read.
+    let failures: string | null = null;
 
     while (modelId !== null) {
       // Before every attempt, including the first: the baseline above runs the
@@ -267,7 +277,9 @@ export class TaskRunner {
         viaEscalation,
         attempts.length,
         baseline,
-        priorObservation,
+        modelStart,
+        isFirstModel,
+        failures,
       );
       attempts.push(attempt.record);
       totalCost += attempt.record.cost;
@@ -275,11 +287,13 @@ export class TaskRunner {
 
       if (attempt.validation !== undefined) {
         priorObservation = attempt.validation;
+        failures = reportFailures(attempt.validation, attempt.record.taskAttribution);
       } else if (attempt.record.changedFiles.length > 0) {
         // It touched files and nothing checked them. The workspace has moved
         // and nobody knows where, so the next attempt has no baseline rather
         // than a stale one.
         priorObservation = undefined;
+        failures = null;
       }
       // Otherwise nothing was changed and nothing was run -- a provider outage
       // before execution, say -- so the last real observation still stands.
@@ -380,6 +394,8 @@ export class TaskRunner {
           modelId = next.targetModelId;
           handoff = next.handoff;
           viaEscalation = true;
+          modelStart = priorObservation;
+          isFirstModel = false;
           break;
 
         case 'ask-user':
@@ -416,7 +432,9 @@ export class TaskRunner {
     viaEscalation: boolean,
     index: number,
     taskBaseline: ValidationReport | undefined,
-    priorObservation: ValidationReport | undefined,
+    modelStart: ValidationReport | undefined,
+    isFirstModel: boolean,
+    failures: string | null,
   ): Promise<{
     record: RunAttempt;
     classification: ReturnType<FailureClassifier['classify']>;
@@ -433,7 +451,7 @@ export class TaskRunner {
       requiredCapabilities: request.requiredCapabilities ?? {},
       estimatedContextTokens: request.features.context.contextRequirement,
       // A briefing, never a transcript (spec section 28).
-      ...(handoff === null ? {} : { priorAttemptSummary: summarise(handoff) }),
+      ...(handoff === null ? {} : { priorAttemptSummary: summarise(handoff, failures) }),
     };
 
     // Observed before the agent runs, so what it did can be compared with what
@@ -491,7 +509,7 @@ export class TaskRunner {
 
     // Two comparisons, because they answer two questions and can disagree.
     // Against the state the task began in: the net effect a user asks about.
-    // Against the state *this attempt* began in: what this attempt is
+    // Against the state *this model* began in: what this attempt is
     // answerable for. In an escalation chain where one attempt repairs a check
     // and the next re-breaks it, only the second sees the regression.
     //
@@ -505,12 +523,12 @@ export class TaskRunner {
     // every attempt -- it is what the *task* started from.
     const taskAttribution = compareValidation(statedStart ?? taskBaseline, validation);
 
-    // The *attempt* began there only if it is the first one. Letting the stated
+    // The model began there only if it is the first one. Letting the stated
     // baseline stand in for every attempt made an escalation chain unattributable:
     // one attempt repairs a check, the next re-breaks it, and comparing the
     // second against the task's starting state reads that as inherited.
     const attemptAttribution = compareValidation(
-      index === 0 ? (statedStart ?? priorObservation) : priorObservation,
+      isFirstModel ? (statedStart ?? modelStart) : modelStart,
       validation,
     );
 
@@ -529,6 +547,7 @@ export class TaskRunner {
       // attempt did, so it is the attempt-level one -- against the state this
       // attempt began in, not the state the task began in.
       attribution: attemptAttribution,
+      brokenDuringTask: taskAttribution.newRegression,
       // Passed only when a caller actually stated it, and it outranks the
       // comparison there. Omitted otherwise, so the classifier is never handed
       // a value it would read as "proven healthy" when nobody looked.
@@ -942,6 +961,9 @@ export class TaskRunner {
       currency: request.policy.currency,
       totalLatencyMs: attempts.reduce((total, attempt) => total + attempt.durationMs, 0),
       failureType: attempts[attempts.length - 1]?.failureType ?? null,
+      repaired:
+        end.outcome === 'succeeded' &&
+        attempts.slice(0, -1).some((attempt) => attempt.failedChecks.length > 0),
     });
   }
 
@@ -994,10 +1016,10 @@ export class TaskRunner {
  * `AgentExecutionRequest.priorAttemptSummary` is deliberately a string: the
  * adapter interface must not learn RoutePilot's internal handoff shape. This is
  * the one place the structure is flattened, and it stays a **summary** — file
- * names, failing checks and approaches already tried, never a transcript
- * (spec section 28).
+ * names, what the failing checks printed and approaches already tried, never a
+ * transcript (spec section 28).
  */
-function summarise(handoff: ContextHandoff): string {
+function summarise(handoff: ContextHandoff, failures: string | null): string {
   const lines = [handoff.instruction];
 
   if (handoff.previousAttempts.length > 0) {
@@ -1006,12 +1028,10 @@ function summarise(handoff: ContextHandoff): string {
   if (handoff.filesChanged.length > 0) {
     lines.push('', `Already changed: ${handoff.filesChanged.join(', ')}`);
   }
-  if (handoff.failingChecks.length > 0) {
-    lines.push(`Failing checks: ${handoff.failingChecks.join(', ')}`);
-  }
   if (handoff.approachesTried.length > 0) {
     lines.push('', 'Already tried:', ...handoff.approachesTried.map((line) => `- ${line}`));
   }
+  if (failures !== null) lines.push('', failures);
 
   return lines.join('\n');
 }

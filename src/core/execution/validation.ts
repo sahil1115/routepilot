@@ -15,6 +15,7 @@
  */
 
 import { isAborted, type CommandOutcome, type CommandRunnerPort } from '../ports.js';
+import { keepEnds } from '../escalation/failure-report.js';
 import type { TaskScope } from '../types/features.js';
 import type { TaskType } from '../types/task.js';
 import type {
@@ -43,6 +44,8 @@ export interface CheckCommand {
    * last a failure; all three are the same fact, that nothing was tested.
    */
   readonly checkedNothing?: ((outcome: CommandOutcome) => boolean) | undefined;
+  /** The command as a person would type it, to tell an agent what failed. */
+  readonly display?: string | undefined;
 }
 
 /**
@@ -71,7 +74,7 @@ const HEAVY_TASKS: ReadonlySet<TaskType> = new Set<TaskType>([
   'security',
 ]);
 
-/** Maximum characters of command output retained for classification. */
+/** Maximum characters of command output retained. */
 const MAX_OUTPUT = 4_000;
 
 /** Options for {@link ValidationEngine}. */
@@ -241,7 +244,7 @@ export class ValidationEngine {
     });
 
     const durationMs = Date.now() - started;
-    const output = truncate(`${outcome.stdout}\n${outcome.stderr}`.trim());
+    const output = captured(outcome);
 
     // Whatever code it exited with. Ctrl-C reaches a check in the terminal's
     // foreground group directly, and a test runner that catches it exits
@@ -308,6 +311,7 @@ export class ValidationEngine {
       summary: passed
         ? `${check} passed`
         : `${check} failed with exit code ${String(outcome.exitCode)}`,
+      ...(command.display === undefined ? {} : { command: command.display }),
       exitCode: outcome.exitCode,
       output,
       durationMs,
@@ -409,6 +413,25 @@ function asList(command: CheckCommand | readonly CheckCommand[]): readonly Check
   return 'command' in command ? [command] : command;
 }
 
-function truncate(text: string): string {
-  return text.length <= MAX_OUTPUT ? text : `${text.slice(0, MAX_OUTPUT)}…`;
+/** Terminal control sequences, colours mostly, which mean nothing anywhere else. */
+// eslint-disable-next-line no-control-regex
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * What a command said, short enough to keep.
+ *
+ * Shortened per stream, not after joining them. `cargo test` writes its failures
+ * to stdout and a line for every crate it compiled to stderr, and one long
+ * stream would otherwise push the other out.
+ */
+function captured(outcome: CommandOutcome): string {
+  const stdout = outcome.stdout.replace(ANSI, '').trim();
+  const stderr = outcome.stderr.replace(ANSI, '').trim();
+  const half = MAX_OUTPUT / 2;
+  return [
+    keepEnds(stdout, Math.max(half, MAX_OUTPUT - stderr.length)),
+    keepEnds(stderr, Math.max(half, MAX_OUTPUT - stdout.length)),
+  ]
+    .filter((text) => text !== '')
+    .join('\n');
 }

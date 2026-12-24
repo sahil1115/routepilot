@@ -288,7 +288,8 @@ describe('an audit says whether it is complete', () => {
     });
 
     const { acceptance } = local.loadRunAudit('which-criterion');
-    expect(acceptance.map((row) => row.passed)).toEqual([true, false]);
+    const first = acceptance.filter((row) => row.attemptIndex === 0);
+    expect(first.map((row) => row.passed)).toEqual([true, false]);
   });
 
   it('reports incomplete when the comparisons did not reach the database', async () => {

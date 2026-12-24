@@ -961,6 +961,7 @@ const ADMISSION_WORDING: Record<string, string> = {
   'no-substantive-evidence': 'no build or test produced a verdict',
   escalated: 'more than one model worked on it, so credit cannot be assigned',
   'multiple-models': 'more than one model worked on it, so credit cannot be assigned',
+  repaired: 'it took a second try, after being told what failed',
   unverified: 'nothing verified the run',
 };
 

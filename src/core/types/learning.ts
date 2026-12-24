@@ -116,6 +116,8 @@ export const ADMISSION_REASONS = [
   /** More than one model worked on it, so credit cannot be assigned. */
   'escalated',
   'multiple-models',
+  /** It succeeded only after being told which check its first try had failed. */
+  'repaired',
   /**
    * The run itself established nothing, so its outcome was never offered.
    *

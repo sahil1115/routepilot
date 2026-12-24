@@ -93,7 +93,7 @@ const MODEL_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
  * missed escalation.
  */
 const ENVIRONMENT_PATTERNS: readonly RegExp[] = [
-  /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EADDRINUSE|EACCES|EPERM|ENOSPC|EMFILE/,
+  /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EADDRINUSE|EACCES|EPERM|ENOSPC|EMFILE/,
   /connection (refused|reset|failed)/i,
   /could not connect|unable to connect|cannot connect/i,
   /(database|postgres|mysql|redis|mongo)\w*.{0,40}(unavailable|not running|refused|down)/i,
@@ -153,20 +153,19 @@ const FLAKY_PATTERNS: readonly RegExp[] = [
  * A refused connection or an overloaded provider is what it is however the
  * repository looked beforehand, so these stay authoritative.
  */
-const PATTERN_RULES: readonly PatternRule[] = [
-  {
-    failureType: 'ENVIRONMENT_FAILURE',
-    rule: 'text.environment',
-    reason: 'the error names an environment or infrastructure problem',
-    patterns: ENVIRONMENT_PATTERNS,
-  },
-  {
-    failureType: 'PROVIDER_FAILURE',
-    rule: 'text.provider',
-    reason: 'the error names a provider-side problem',
-    patterns: PROVIDER_PATTERNS,
-  },
-];
+const ENVIRONMENT_TEXT: PatternRule = {
+  failureType: 'ENVIRONMENT_FAILURE',
+  rule: 'text.environment',
+  reason: 'the error names an environment or infrastructure problem',
+  patterns: ENVIRONMENT_PATTERNS,
+};
+
+const PROVIDER_TEXT: PatternRule = {
+  failureType: 'PROVIDER_FAILURE',
+  rule: 'text.provider',
+  reason: 'the error names a provider-side problem',
+  patterns: PROVIDER_PATTERNS,
+};
 
 /**
  * The repository signature, held back so attribution can contradict it.
@@ -230,6 +229,12 @@ export class FailureClassifier {
   classify(evidence: ClassificationEvidence): FailureClassification {
     const { signals } = evidence;
     const text = gatherText(evidence);
+    // What the agent's own tool said about how the run ended. Limits, timeouts
+    // and provider trouble are read from here alone. A check's output is prose
+    // about the *project*: a web service's failing test says "expected 200,
+    // got 500", and reading that as a provider outage retried the same model
+    // without telling it anything, and never escalated.
+    const reported = evidence.adapterErrorSummary ?? '';
 
     // 1. The user stopped it. Nothing else needs explaining, and this must
     //    never be read as a negative signal about the model (spec section 32).
@@ -246,10 +251,7 @@ export class FailureClassifier {
     //    `BUDGET_EXCEEDED` stops the run outright that was not a mislabel but a
     //    halt. Spending is something the adapter and the runner know about;
     //    a test suite does not, so its output no longer votes on it.
-    if (
-      evidence.adapterFailureType === 'BUDGET_EXCEEDED' ||
-      matches(evidence.adapterErrorSummary ?? '', BUDGET_PATTERNS)
-    ) {
+    if (evidence.adapterFailureType === 'BUDGET_EXCEEDED' || matches(reported, BUDGET_PATTERNS)) {
       return build('BUDGET_EXCEEDED', 0.95, 'the run stopped because a budget was exhausted', [
         'signal.budget',
       ]);
@@ -259,7 +261,7 @@ export class FailureClassifier {
     //    arrives dressed as one. Retrying the same oversized request would fail
     //    identically; the answer is compaction or a larger window
     //    (spec section 26).
-    if (evidence.adapterFailureType === 'CONTEXT_LIMIT' || matches(text, CONTEXT_PATTERNS)) {
+    if (evidence.adapterFailureType === 'CONTEXT_LIMIT' || matches(reported, CONTEXT_PATTERNS)) {
       return build('CONTEXT_LIMIT', 0.9, 'the request exceeded the model context window', [
         'text.context-limit',
       ]);
@@ -272,7 +274,7 @@ export class FailureClassifier {
     //    frameworks print that constantly, and the two call for opposite
     //    responses: a run timeout means try something faster, a slow test means
     //    look at the test.
-    if (evidence.adapterFailureType === 'TIMEOUT' || matches(text, RUN_TIMEOUT_PATTERNS)) {
+    if (evidence.adapterFailureType === 'TIMEOUT' || matches(reported, RUN_TIMEOUT_PATTERNS)) {
       return build('TIMEOUT', 0.85, 'the run did not finish within its time limit', [
         'signal.timeout',
       ]);
@@ -297,19 +299,18 @@ export class FailureClassifier {
     // 5b. A model the provider will not serve. The adapter names it exactly, so
     //     passing that on beats any inference -- and retrying it, which is what
     //     `UNKNOWN` led to, cannot succeed however many times it is tried.
-    if (matches(evidence.adapterErrorSummary ?? '', MODEL_UNAVAILABLE_PATTERNS)) {
+    if (matches(reported, MODEL_UNAVAILABLE_PATTERNS)) {
       return build('PROVIDER_FAILURE', 0.9, 'the provider will not serve the selected model', [
         'text.model-unavailable',
       ]);
     }
 
-    // 6. Textual signatures about the world. Environment and provider only;
-    //    the repository signature waits until attribution has been consulted.
-    for (const rule of PATTERN_RULES) {
-      if (matches(text, rule.patterns)) {
-        return build(rule.failureType, 0.8, rule.reason, [rule.rule]);
-      }
-    }
+    // 6. Textual signatures about the world. The environment is the one cause a
+    //    check can report as well as the agent: a suite that cannot reach its
+    //    database says so. The repository signature waits until attribution has
+    //    been consulted.
+    if (matches(text, ENVIRONMENT_TEXT.patterns)) return fromText(ENVIRONMENT_TEXT);
+    if (matches(reported, PROVIDER_TEXT.patterns)) return fromText(PROVIDER_TEXT);
 
     // What this attempt is answerable for, and the evidence that it is. Both
     // are needed before either repository verdict below, because "the check was
@@ -333,12 +334,11 @@ export class FailureClassifier {
     //     repository plausibly causes rather than being excused by.
     if (
       !prior.newRegression &&
+      evidence.brokenDuringTask !== true &&
       !validationCheckFailed(evidence, 'acceptance') &&
       matches(text, REPOSITORY_TEXT.patterns)
     ) {
-      return build(REPOSITORY_TEXT.failureType, 0.8, REPOSITORY_TEXT.reason, [
-        REPOSITORY_TEXT.rule,
-      ]);
+      return fromText(REPOSITORY_TEXT);
     }
 
     // 7b. Everything failing here was already failing, and nothing else points
@@ -460,6 +460,14 @@ export class FailureClassifier {
         rule: 'weakness.broke-validation',
         reason: 'the changes it made fail validation that was passing before',
       });
+    } else if (evidence.brokenDuringTask === true && validationFailed(evidence)) {
+      // Inherited from an earlier attempt, not from the repository. This one was
+      // told what was failing and did not repair it. Calling that a repository
+      // problem told the user their code had been broken before the run.
+      found.push({
+        rule: 'weakness.left-broken',
+        reason: 'it did not repair what an earlier attempt in this run had broken',
+      });
     }
 
     return found;
@@ -538,6 +546,10 @@ function validationCheckFailed(
       (result) => result.check === check && result.passed === false,
     ) === true
   );
+}
+
+function fromText(rule: PatternRule): FailureClassification {
+  return build(rule.failureType, 0.8, rule.reason, [rule.rule]);
 }
 
 function matches(text: string, patterns: readonly RegExp[]): boolean {

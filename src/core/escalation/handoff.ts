@@ -41,7 +41,7 @@ const MAX_ATTEMPT_LINES = 6;
  * are made, and failed approaches should not be repeated blindly.
  */
 const INSTRUCTION =
-  'A previous model attempted this task and did not complete it. ' +
+  'An earlier attempt at this task did not complete it. ' +
   'Continue from the current workspace state rather than starting over. ' +
   'Review the existing changes before making new ones. ' +
   'Do not blindly repeat the approaches already tried below.';

@@ -142,8 +142,11 @@ describe('none of the things section 73 warns against are load-bearing', () => {
     );
 
     expect(executor.executedModelIds.length).toBe(result.attempts.length);
-    // No model is asked to run twice for the same attempt.
-    expect(new Set(executor.executedModelIds).size).toBe(executor.executedModelIds.length);
+    // One after the other. The strongest model starts this one and has nothing
+    // above it, so it is told what failed and tries once more: a retry, which is
+    // an attempt of its own.
+    expect(result.attempts.map((attempt) => attempt.modelId)).toEqual(executor.executedModelIds);
+    expect(result.escalations.map((step) => step.action)).toEqual(['retry', 'stop']);
   });
 
   it('writes nothing anywhere: no telemetry store is even constructed', async () => {

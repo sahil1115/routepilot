@@ -52,7 +52,7 @@ what it expects to cost.
 >   outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1794 tests across 104 files**, and `npm run gate` maps every quality-gate
+> - **1806 tests across 106 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**
@@ -246,6 +246,7 @@ Requires Node ≥ 20.11.
 | CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `spend`, `undo`, `calibration`, `shadow` | working                                        |
 | Failure taxonomy, execution monitor, validation engine                                                       | working                                        |
 | Escalation graph with compact handoffs                                                                       | working, **fired from a synthetic failure**    |
+| A failed check's output handed to the next attempt, or to the same model when none is stronger               | working, benefit with real models unmeasured   |
 | Baseline attribution: inherited failures versus ones a run introduced                                        | **verified against a real agent**              |
 | Outcome model and local SQLite telemetry                                                                     | working                                        |
 | Learning P(success), with calibration safeguards                                                             | working, **off by default**                    |

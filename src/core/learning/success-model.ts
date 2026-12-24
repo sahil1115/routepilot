@@ -473,7 +473,7 @@ function isUsable(stats: LearnedStats): boolean {
  * Derive an observation from a scored outcome, or refuse to.
  *
  * Returns `null` — meaning "this teaches us nothing about any single model" —
- * in five cases:
+ * in six cases:
  *
  * - **Not model-attributable.** A provider outage or a broken environment says
  *   nothing about model capability (spec section 2, rule 10).
@@ -485,6 +485,9 @@ function isUsable(stats: LearnedStats): boolean {
  *   honest way to say which model's work produced the result. Splitting the
  *   credit would be inventing data; assigning it to one of them would be worse.
  *   This is a real limitation of Phase 10, not an oversight.
+ * - **It was repaired.** The model failed, was told which check failed, and
+ *   fixed it. What is being learned is how often a model gets a task right when
+ *   first asked, and this one did not.
  */
 export type { AdmissionReason };
 export { ADMISSION_REASONS } from '../types/learning.js';
@@ -515,6 +518,7 @@ export function admissionReason(outcome: TaskOutcome, score: TaskSuccessScore): 
   if (!hasSubstantiveEvidence(outcome)) return 'no-substantive-evidence';
   if (outcome.escalationCount > 0) return 'escalated';
   if (outcome.modelsUsed.length !== 1) return 'multiple-models';
+  if (outcome.repaired === true) return 'repaired';
   return 'admitted';
 }
 

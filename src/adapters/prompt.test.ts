@@ -55,6 +55,20 @@ describe('composePrompt', () => {
     expect(composed).toContain('RoutePilot');
   });
 
+  it('removes credentials a check printed, and keeps the paths it named', () => {
+    const composed = composePrompt(
+      request({
+        prompt: 'Use DB_PASSWORD=as-the-user-typed-it',
+        priorAttemptSummary:
+          'at /srv/app/src/db.ts:4 DB_PASSWORD=hunter2hunter2 sk-ant-abcdefghijklmnop',
+      }),
+    );
+    expect(composed).toContain('/srv/app/src/db.ts:4');
+    expect(composed).not.toMatch(/hunter2|abcdefghijklmnop/);
+    // The user's own words are theirs, and are not touched.
+    expect(composed).toContain('DB_PASSWORD=as-the-user-typed-it');
+  });
+
   it('treats an empty summary as no summary', () => {
     expect(composePrompt(request({ priorAttemptSummary: '   ' }))).toBe(
       'Fix the failing session test.',

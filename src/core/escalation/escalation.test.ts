@@ -553,7 +553,7 @@ describe('ContextHandoffBuilder', () => {
   it('tells the next model not to start over or repeat failed approaches', () => {
     const rendered = builder.render(builder.build(input));
 
-    expect(rendered).toContain('A previous model attempted this task');
+    expect(rendered).toContain('An earlier attempt at this task did not complete it');
     expect(rendered).toContain('Continue from the current workspace state');
     expect(rendered).toContain('Review the existing changes');
     expect(rendered).toContain('Do not blindly repeat');

@@ -140,6 +140,15 @@ is reported, with the `git reset --soft` that would drop it, but not undone.
 
 ---
 
+## What a failing check sends to the model
+
+When a check fails, its output goes into the prompt of the next attempt, up to
+6,000 characters. If the task moves to a model from another
+provider, that provider sees them. Text shaped like a credential is removed
+first, but a check that prints private data in another form will pass it on. The
+output is quoted as program output rather than instructions; it is still text the
+repository controls, as is every file the agent reads. It is not stored.
+
 ## Stopping a run
 
 Ctrl-C during `run --execute` stops the agent and everything it started, the same

@@ -15,6 +15,7 @@
  */
 
 import type { AgentExecutionRequest } from '../core/types/agent.js';
+import { redactSecrets } from '../telemetry/redaction.js';
 
 /**
  * Where the briefing begins.
@@ -40,9 +41,12 @@ export function composePrompt(request: AgentExecutionRequest): string {
     request.prompt,
     '',
     HANDOFF_HEADING,
-    'A previous model worked on this task and did not finish it. The workspace',
-    'already contains its changes. This is a summary, not a transcript.',
+    'An earlier attempt at this task did not finish it. The workspace already',
+    'contains its changes. This is a summary, not a transcript.',
     '',
-    summary.trim(),
+    // It quotes what the project's own checks printed, and a check can print
+    // anything, its environment included. The prompt is also a command-line
+    // argument, which other programs on the machine can read.
+    redactSecrets(summary.trim()),
   ].join('\n');
 }

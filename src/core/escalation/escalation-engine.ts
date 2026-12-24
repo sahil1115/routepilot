@@ -311,8 +311,23 @@ export class EscalationEngine {
       });
     }
 
-    // Nothing stronger is left. This is the case spec section 26 names
-    // explicitly: do not endlessly escalate.
+    // Nothing stronger is left, but there is something new to say: which check
+    // failed and what it printed. That is worth one more go, within the same
+    // limit as any other retry. Without a failed check there is nothing to add,
+    // and asking the same question again is only a second bill.
+    const last = context.attempts[context.attempts.length - 1];
+    if ((last?.failedChecks?.length ?? 0) > 0 && this.#retriesLeft(context)) {
+      return this.#build(context, {
+        action: 'retry',
+        target: context.currentModel.id,
+        reason:
+          `No stronger model is available, so ${context.currentModel.id} is told what failed ` +
+          `and gets one chance to fix it.`,
+      });
+    }
+
+    // This is the case spec section 26 names explicitly: do not endlessly
+    // escalate.
     return this.#build(context, {
       action: 'stop',
       target: null,
@@ -536,8 +551,16 @@ export class EscalationEngine {
       parts.action === 'escalate-horizontal' ||
       parts.action === 'provider-fallback';
 
+    // The same model starts from nothing too: a retry is a new session, in a
+    // workspace an earlier one has edited.
+    const last = context.attempts[context.attempts.length - 1];
+    const retriesOverChanges =
+      parts.action === 'retry' &&
+      ((last?.changedFiles.length ?? 0) > 0 || (last?.failedChecks?.length ?? 0) > 0);
+
     const handoff: ContextHandoff | null =
-      movesToAnotherModel && handoffIsUseful(context.classification.failureType)
+      (movesToAnotherModel || retriesOverChanges) &&
+      handoffIsUseful(context.classification.failureType)
         ? this.#handoffs.build({
             originalTask: context.originalTask,
             repositoryRoot: context.repositoryRoot,

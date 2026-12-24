@@ -81,7 +81,9 @@ export async function discoverProjectChecks(
 /** The same checks, as the validation engine takes them. */
 export function toValidationCommands(checks: readonly ProjectCheck[]): ValidationCommands {
   const commands: Partial<Record<ValidationCheck, CheckCommand[]>> = {};
-  for (const { check, command } of checks) (commands[check] ??= []).push(command);
+  for (const { check, command, display } of checks) {
+    (commands[check] ??= []).push({ ...command, display });
+  }
   return commands;
 }
 

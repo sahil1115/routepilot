@@ -54,6 +54,12 @@ looks at:
 - whether the repository was already broken before the run
 
 That last one matters: without it, a pre-broken build gets blamed on the model.
+The reverse holds too. A check that one attempt broke and the next did not repair
+was broken by the run, and is never reported as the repository's own problem.
+
+Provider trouble, timeouts, budgets and context limits are read only from what
+the agent's tool reports. A check's output is about the project: "expected 200,
+got 500" from a web service's tests is a failing test, not a provider outage.
 
 ---
 
@@ -64,7 +70,7 @@ Not a ladder. Eight possible actions:
 | action                | when                                                       |
 | --------------------- | ---------------------------------------------------------- |
 | `none`                | the attempt succeeded                                      |
-| `retry`               | a transient failure worth one more go at the same model    |
+| `retry`               | a transient failure, or a repair when no model is stronger |
 | `improve-context`     | the model lacked context, not capability                   |
 | `escalate-vertical`   | **up a tier** — the classic case, on model weakness        |
 | `escalate-horizontal` | **sideways** to a same-tier model that is better at _this_ |
@@ -112,7 +118,10 @@ Escalation is bounded by four limits, all taken from configuration:
 | `maxTotalCost`          | `budgets.request`, or what a session, daily or monthly budget has left when that is less |
 | `maxExecutionTimeMs`    | `routing.maxExecutionTimeMs`, when set                                                   |
 
-When the strongest model fails, the answer is `stop` with a reason — never an
+When the strongest model fails a check, it is told what the check printed and
+gets one more attempt, counted against `maxRetriesPerModel` and the budget like
+any other retry; `0` switches it off. After that, or when no check failed and
+there is nothing new to tell it, the answer is `stop` with a reason — never an
 infinite climb. A run that exhausts its limits says which limit it hit.
 
 The cost limit is applied **before** the next attempt, not after it. The runner
@@ -134,17 +143,25 @@ the bar, which is the same rule exploration is held to.
 
 ## The handoff
 
-An escalated model receives a **compact briefing**, never a transcript
-(spec section 28):
+The next attempt receives a **compact briefing**, never a transcript
+(spec section 28). That is an escalated model, and since 0.9.16 also the same
+model retried over changes it has already made, because a retry is a new session
+that remembers nothing:
 
 - the original task, unchanged
 - one line per previous attempt
 - files already changed, and files already read
-- validation checks known to be failing
+- each failing check: its command, its exit code and **what it printed**, and
+  whether it was already failing before the task began
 - approaches already tried, so they are not repeated blindly
 - why the task is being handed over
 
-In the end-to-end scenario suite this measures under 2 KB. A transcript would be
+Until 0.9.16 a failing check was passed on as its name alone. Its output is now
+included, up to 6,000 characters over all checks. Longer output keeps its start
+and its end, where compilers and test runners put what matters. Credentials are
+removed from it, and it is not stored or shown by `--json`.
+
+Without that output the briefing measures under 2 KB. A transcript would be
 orders of magnitude larger, would cost real money to re-read, and would bury the
 one thing the next model needs to know.
 
@@ -162,8 +179,8 @@ From `src/e2e/scenarios.test.ts`, scenario 4:
 2. Validation runs.        Tests fail.  ← the status code lied
 3. Classification.         MODEL_WEAKNESS (repeated tool failures, edit churn)
 4. Escalation decision.    escalate-vertical -> medium model
-5. Handoff built.          Names the previous model, the failing check,
-                           the changed files. Under 2 KB.
+5. Handoff built.          Names the previous model, the changed files, the
+                           failing check and what it printed.
 6. Medium model runs.      Tests pass.
 7. Outcome scored.         Cost includes both attempts.
 ```
@@ -184,7 +201,9 @@ And scenario 5, the one that matters most for spend:
 
 1. **Escalated tasks teach nothing.** After a handoff there is no honest way to
    say whose work produced the result, so the learning engine discards the
-   outcome entirely. The more RoutePilot escalates, the less it learns.
+   outcome entirely. The more RoutePilot escalates, the less it learns. A model
+   that repaired its own failure teaches nothing either: what is learned is how
+   often a model is right when first asked.
 2. **`improve-context` is decided but not acted on.** The action exists and can
    be returned; nothing re-plans the context and retries with more.
 3. **Classification confidence is reported but not used to gate.** A

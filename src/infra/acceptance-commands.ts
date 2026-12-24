@@ -52,7 +52,8 @@ export function acceptanceCommands(commands: readonly string[]): CheckCommand[] 
           command: 'cmd.exe',
           args: ['/d', '/s', '/c', `"${command}"`],
           windowsPreQuoted: true,
+          display: command,
         }
-      : { command: '/bin/sh', args: ['-c', command] },
+      : { command: '/bin/sh', args: ['-c', command], display: command },
   );
 }

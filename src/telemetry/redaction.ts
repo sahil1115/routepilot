@@ -33,7 +33,7 @@ const SECRET_PATTERNS: readonly { pattern: RegExp; label: string }[] = [
   { pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, label: 'JWT' },
   // Private key blocks.
   {
-    pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
     label: 'PRIVATE_KEY',
   },
   // Connection strings with inline credentials.
@@ -76,16 +76,23 @@ const MAX_TEXT = 500;
  * Applied to every string that reaches the store.
  */
 export function redact(text: string): string {
+  return stripAbsolutePaths(redactSecrets(text));
+}
+
+/**
+ * Scrub credential shapes and keep everything else, paths included.
+ *
+ * For text that is handed to an agent rather than stored. The agent is working
+ * in those very directories and needs to be told which file failed.
+ */
+export function redactSecrets(text: string): string {
   let output = text;
 
   for (const { pattern, label } of SECRET_PATTERNS) {
     output = output.replace(pattern, `${REDACTED}:${label}`);
   }
 
-  output = output.replace(ASSIGNMENT_PATTERN, (_match, key: string) => `${key}=${REDACTED}`);
-  output = stripAbsolutePaths(output);
-
-  return output;
+  return output.replace(ASSIGNMENT_PATTERN, (_match, key: string) => `${key}=${REDACTED}`);
 }
 
 /**

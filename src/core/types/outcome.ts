@@ -90,6 +90,8 @@ export interface TaskOutcome {
   readonly currency: string;
   readonly totalLatencyMs: number;
   readonly failureType: FailureType | null;
+  /** Succeeded only after an earlier attempt failed a check and was told so. */
+  readonly repaired?: boolean | undefined;
 }
 
 /** The computed judgement on an outcome. */

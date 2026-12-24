@@ -300,7 +300,10 @@ every adapter composes it into the prompt, a test reads the argv a real
 `ClaudeCodeAdapter` builds to confirm it is there, and the 2026-09-18 escalation
 reported `briefed=yes` on the second attempt. Whether a briefed model is likelier
 to succeed is untested, and the fixture used cannot test it — a one-line bug is
-fixable without reading anything.
+fixable without reading anything. Since 0.9.16 the briefing includes what the
+failing check printed, and `src/cli/repair.integration.test.ts` drives a scripted
+agent that can only finish the task by reading it. How much it helps a real model
+has not been measured.
 
 **Costs measured before 2026-09-18 are undercounts**, because cached input
 tokens were priced as a subset of ordinary input rather than in addition to it.

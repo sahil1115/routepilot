@@ -141,9 +141,14 @@ export interface ValidationCheckResult {
   readonly passed: boolean | null;
   /** Short, redacted summary of what happened. */
   readonly summary: string;
+  /** The command, as a person would type it, when one is known. */
+  readonly command?: string | undefined;
   /** Exit code, when a command was run. */
   readonly exitCode?: number | undefined;
-  /** Captured output, truncated. Used for classification, never stored raw. */
+  /**
+   * Captured output, shortened. Used for classification and to tell the next
+   * attempt what failed; never stored.
+   */
   readonly output?: string | undefined;
   readonly durationMs: number;
 }
@@ -277,6 +282,11 @@ export interface ClassificationEvidence {
    * something newly broken in it.
    */
   readonly attribution?: AttributionReport | undefined;
+  /**
+   * Whether a check that passed when the *task* began is failing now, whichever
+   * attempt broke it. Then nothing failing here is the repository's own doing.
+   */
+  readonly brokenDuringTask?: boolean | undefined;
   /**
    * Whether the repository already failed validation *before* the run, stated
    * by the caller rather than compared.
