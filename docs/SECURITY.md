@@ -35,7 +35,7 @@ did not win.
 
 To tell a failure the model caused from one it inherited, RoutePilot validates
 the workspace **before** the agent runs as well as after — the same commands,
-derived from the same manifest scripts. So with `routing.baseline` at its default
+derived from the same manifests. So with `routing.baseline` at its default
 `"observe"`, `npm test` runs twice per task rather than once.
 
 Those commands are the repository's own, and **RoutePilot does not establish that
@@ -81,8 +81,10 @@ confusing one, and it silently substituted the bundled example config for the
 workspace's own.
 
 This does not widen the boundary RoutePilot already operates on: validation
-commands come from the workspace's own `package.json` scripts, so `npm run test`
-in a cloned repository already executes whatever that repository says. Someone
+commands come from the workspace's own manifests, so `npm run test`, `go test`,
+`cargo test` or `pytest` in a cloned repository already executes whatever that
+repository says. That includes its own virtual environment: a `.venv` in the
+workspace supplies the Python that runs its tests. A plan runs none of them. Someone
 who points a coding agent at a repository has already decided to trust it. But a
 hostile repository does gain one more way to run code, and that is worth knowing
 before you run RoutePilot somewhere you would not run `npm test`.
@@ -137,6 +139,20 @@ telemetry store when it is kept inside the repository. A commit the agent made
 is reported, with the `git reset --soft` that would drop it, but not undone.
 
 ---
+
+## Stopping a run
+
+Ctrl-C during `run --execute` stops the agent and everything it started, the same
+way a timeout does (below), and starts nothing further: no retry, no escalation,
+no check. The run then finishes as `cancelled`, with exit code 130. What it
+changed is recorded, so `routepilot undo` can put it back, and its cost is
+settled; an agent stopped before it reported its usage is counted at the
+estimate, because the provider has probably billed for it. Nothing is held
+against the model. A terminal being closed, `kill` and Ctrl-Break are treated
+the same way.
+
+A second Ctrl-C quits at once, without waiting or recording. `kill -9` and the
+Windows Task Manager cannot be caught, and end RoutePilot where it stands.
 
 ## Command timeouts
 
@@ -300,7 +316,8 @@ oversights awaiting a patch.
    other config file in a repository you have chosen to open.
 5. **Baseline validation is not established to be side-effect free.** It runs the
    workspace's own build and test commands an extra time per task, and whatever
-   those commands do, they do twice. See above.
+   those commands do, they do twice. See above. Files they create count as the
+   run's: `cargo` writes a missing `Cargo.lock`, for one, and undo removes it.
 6. **Undo cannot restore everything.** Files over 20 MB, symlinks and anything
    other than a plain file are listed as not restored. Saved content is
    unreferenced, so `git gc` may remove it after about two weeks; undo then

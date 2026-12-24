@@ -17,6 +17,8 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
+import { killTree } from '../../infra/kill-tree.js';
+
 /** How a run finished. */
 export const RUN_OUTCOMES = ['exited', 'timed-out', 'cancelled', 'spawn-failed'] as const;
 
@@ -97,7 +99,7 @@ export function runProcess(options: RunOptions): RunHandle {
   // question -- "was a signal sent" -- and is true the instant SIGTERM leaves,
   // long before the process reacts to it.
   let exited = false;
-  let escalation: ReturnType<typeof setTimeout> | null = null;
+  let killing = false;
 
   let child: ChildProcessWithoutNullStreams | null = null;
   let resolveResult: (result: RunResult) => void = () => undefined;
@@ -128,16 +130,12 @@ export function runProcess(options: RunOptions): RunHandle {
   timer.unref?.();
 
   function kill(): void {
-    // De-duplicated on the escalation timer rather than on `child.killed`:
-    // guarding on `killed` here would make every call after the first a no-op,
-    // which is correct, but reading it inside the escalation below never was.
-    if (child === null || exited || escalation !== null) return;
-    child.kill('SIGTERM');
-    // If it ignores SIGTERM, escalate. Unref'd so it cannot delay exit.
-    escalation = setTimeout(() => {
-      if (!exited) child?.kill('SIGKILL');
-    }, options.killEscalationMs ?? 2_000);
-    escalation.unref?.();
+    if (child === null || exited || killing) return;
+    killing = true;
+    // The agent and everything under it. A coding agent runs shells, builds and
+    // test suites of its own, and one that is stopped alone leaves them behind
+    // still writing to the workspace.
+    killTree(child, options.killEscalationMs);
   }
 
   try {
@@ -189,7 +187,6 @@ export function runProcess(options: RunOptions): RunHandle {
 
   process_.on('close', (code, signal) => {
     exited = true;
-    if (escalation !== null) clearTimeout(escalation);
     if (cancelled) finish('cancelled', code, signal);
     else if (timedOut) finish('timed-out', code, signal);
     else finish('exited', code, signal);

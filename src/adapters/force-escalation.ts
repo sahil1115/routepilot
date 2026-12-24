@@ -8,8 +8,8 @@ export type ForcedFailure = (typeof FORCED_FAILURES)[number];
 export function forceEscalation(executor: ExecutorPort, failure: ForcedFailure): ExecutorPort {
   let injected = false;
   return {
-    execute(request, model) {
-      if (injected) return executor.execute(request, model);
+    execute(request, model, signal) {
+      if (injected) return executor.execute(request, model, signal);
       injected = true;
       // The classifier requires observed evidence for model weakness, so send
       // actual normalized failure signals rather than bypassing classification.

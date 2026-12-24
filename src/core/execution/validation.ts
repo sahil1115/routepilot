@@ -14,7 +14,7 @@
  * run (`passed: null`), which is distinct from passing and from failing.
  */
 
-import type { CommandRunnerPort } from '../ports.js';
+import { isAborted, type CommandOutcome, type CommandRunnerPort } from '../ports.js';
 import type { TaskScope } from '../types/features.js';
 import type { TaskType } from '../types/task.js';
 import type {
@@ -35,10 +35,25 @@ export interface CheckCommand {
    * `CommandRequest.windowsPreQuoted`.
    */
   readonly windowsPreQuoted?: boolean | undefined;
+  /**
+   * Whether a finished command turned out to have checked nothing.
+   *
+   * `go test ./...` and `cargo test` both exit 0 in a project with no tests at
+   * all, and pytest exits 5. Read as exit codes the first two are a pass and the
+   * last a failure; all three are the same fact, that nothing was tested.
+   */
+  readonly checkedNothing?: ((outcome: CommandOutcome) => boolean) | undefined;
 }
 
-/** Commands available for validation, by check. */
-export type ValidationCommands = Partial<Record<ValidationCheck, CheckCommand>>;
+/**
+ * Commands available for validation, by check.
+ *
+ * A check may have several, when a repository holds more than one kind of
+ * project. All of them must pass, as with acceptance commands.
+ */
+export type ValidationCommands = Partial<
+  Record<ValidationCheck, CheckCommand | readonly CheckCommand[]>
+>;
 
 /** Task types that change no code, so most checks are wasted effort. */
 const NON_CODE_TASKS: ReadonlySet<TaskType> = new Set<TaskType>([
@@ -139,14 +154,18 @@ export class ValidationEngine {
    *
    * Runs after execution completes, never against partial output.
    */
-  async run(plan: ValidationPlan, workspaceRoot: string): Promise<ValidationReport> {
+  async run(
+    plan: ValidationPlan,
+    workspaceRoot: string,
+    signal?: AbortSignal,
+  ): Promise<ValidationReport> {
     const results: ValidationCheckResult[] = [];
     const skipped: ValidationCheck[] = [];
 
     for (const check of plan.checks) {
       if (check === 'acceptance' && this.#acceptance.length > 0) {
         for (const command of this.#acceptance) {
-          const result = await this.#runCheck(check, command, workspaceRoot);
+          const result = await this.#runCheck(check, command, workspaceRoot, signal);
           results.push(result);
           if (result.passed === null && !skipped.includes(check)) skipped.push(check);
         }
@@ -166,9 +185,11 @@ export class ValidationEngine {
         continue;
       }
 
-      const result = await this.#runCheck(check, command, workspaceRoot);
-      results.push(result);
-      if (result.passed === null) skipped.push(check);
+      for (const each of asList(command)) {
+        const result = await this.#runCheck(check, each, workspaceRoot, signal);
+        results.push(result);
+        if (result.passed === null && !skipped.includes(check)) skipped.push(check);
+      }
     }
 
     return {
@@ -199,8 +220,16 @@ export class ValidationEngine {
     check: ValidationCheck,
     command: CheckCommand,
     workspaceRoot: string,
+    signal: AbortSignal | undefined,
   ): Promise<ValidationCheckResult> {
     const started = Date.now();
+    const cancelled = (durationMs: number): ValidationCheckResult => ({
+      check,
+      passed: null,
+      summary: `the run was cancelled before the ${check} check finished`,
+      durationMs,
+    });
+    if (isAborted(signal)) return cancelled(0);
 
     const outcome = await this.#runner.run({
       command: command.command,
@@ -208,10 +237,16 @@ export class ValidationEngine {
       cwd: workspaceRoot,
       timeoutMs: this.#timeoutMs,
       ...(command.windowsPreQuoted === true ? { windowsPreQuoted: true } : {}),
+      ...(signal === undefined ? {} : { signal }),
     });
 
     const durationMs = Date.now() - started;
     const output = truncate(`${outcome.stdout}\n${outcome.stderr}`.trim());
+
+    // Whatever code it exited with. Ctrl-C reaches a check in the terminal's
+    // foreground group directly, and a test runner that catches it exits
+    // non-zero by itself: an interruption, which must not read as a red suite.
+    if (isAborted(signal) && outcome.exitCode !== 0) return cancelled(durationMs);
 
     if (outcome.timedOut) {
       // Not run, not failed. A command that was killed for taking too long has
@@ -250,6 +285,17 @@ export class ValidationEngine {
         check,
         passed: null,
         summary: `the ${check} command was terminated before it finished`,
+        durationMs,
+        output,
+      };
+    }
+
+    if (command.checkedNothing?.(outcome) === true) {
+      return {
+        check,
+        passed: null,
+        summary: `the ${check} command ran but found nothing to check`,
+        exitCode: outcome.exitCode,
         durationMs,
         output,
       };
@@ -324,7 +370,7 @@ export interface PackageManagerCommand {
 export function commandsFromPackageScripts(
   scripts: Readonly<Record<string, string>>,
   packageManager: string | PackageManagerCommand = 'npm',
-): ValidationCommands {
+): Partial<Record<ValidationCheck, CheckCommand>> {
   // A plain string is the common case. The object form exists because on
   // Windows `npm` is a `.cmd` that cannot be spawned without a shell, so the
   // caller has to supply Node plus npm's own entry point instead -- which needs
@@ -333,14 +379,19 @@ export function commandsFromPackageScripts(
   const manager: PackageManagerCommand =
     typeof packageManager === 'string' ? { command: packageManager, args: [] } : packageManager;
 
-  const commands: ValidationCommands = {};
+  const commands: Partial<Record<ValidationCheck, CheckCommand>> = {};
   const run = (script: string): CheckCommand => ({
     command: manager.command,
     args: [...(manager.args ?? []), 'run', script],
   });
 
   const assign = (check: ValidationCheck, candidates: readonly string[]): void => {
-    const found = candidates.find((name) => typeof scripts[name] === 'string');
+    const found = candidates.find((name) => {
+      const script: unknown = scripts[name];
+      // `npm init` writes a test script that only says there are no tests and
+      // fails. It declares nothing, and taking it at its word fails every run.
+      return typeof script === 'string' && !script.includes('no test specified');
+    });
     if (found !== undefined) {
       Object.assign(commands, { [check]: run(found) });
     }
@@ -352,6 +403,10 @@ export function commandsFromPackageScripts(
   assign('tests', ['test', 'tests']);
 
   return commands;
+}
+
+function asList(command: CheckCommand | readonly CheckCommand[]): readonly CheckCommand[] {
+  return 'command' in command ? [command] : command;
 }
 
 function truncate(text: string): string {

@@ -52,7 +52,7 @@ what it expects to cost.
 >   outcome correctly trained nothing.
 > - **The VS Code extension runs in real VS Code** (1.136.0, Node 24.18.1):
 >   8/8 extension-host checks, plus 19 against a fake host.
-> - **1756 tests across 99 files**, and `npm run gate` maps every quality-gate
+> - **1794 tests across 104 files**, and `npm run gate` maps every quality-gate
 >   item to the evidence for it.
 >
 > **Still in progress**
@@ -183,6 +183,7 @@ node dist/cli/main.js route "add pagination to the users endpoint" --explain
 # Route a task and run it. Plans by default; --execute actually starts an agent
 node dist/cli/main.js run "add pagination to the users endpoint"
 node dist/cli/main.js run "add pagination to the users endpoint" --execute
+# Ctrl-C stops the agent; what it had changed by then can still be undone
 
 # Understand a task and the repository it targets, without routing
 node dist/cli/main.js analyze "refactor the auth module"
@@ -234,24 +235,26 @@ Requires Node ≥ 20.11.
 
 ## What is built
 
-| capability                                                                                                   | state                                       |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| Task classification and progressive repository analysis                                                      | working                                     |
-| Expected-cost routing with hard constraints and budgets                                                      | working                                     |
-| Session, daily and monthly budgets enforced across runs, with `spend` to see them                            | working, needs telemetry on                 |
-| `undo`: put back what a run changed, leaving your own uncommitted work alone                                 | working, needs a git repository             |
-| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `spend`, `undo`, `calibration`, `shadow` | working                                     |
-| Failure taxonomy, execution monitor, validation engine                                                       | working                                     |
-| Escalation graph with compact handoffs                                                                       | working, **fired from a synthetic failure** |
-| Baseline attribution: inherited failures versus ones a run introduced                                        | **verified against a real agent**           |
-| Outcome model and local SQLite telemetry                                                                     | working                                     |
-| Learning P(success), with calibration safeguards                                                             | working, **off by default**                 |
-| Predictions scored against outcomes for calibration                                                          | working, **inert until learning is on**     |
-| Shadow policies and a contextual bandit                                                                      | working, **off by default**                 |
-| Task runner joining the whole pipeline                                                                       | working, driven by `routepilot run`         |
-| VS Code extension                                                                                            | **verified in real VS Code 1.136**          |
-| Agent adapters: Claude Code, Cursor                                                                          | **verified against the real tool**          |
-| Agent adapters: direct HTTP                                                                                  | **verified against the real API**           |
+| capability                                                                                                   | state                                          |
+| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| Task classification and progressive repository analysis                                                      | working                                        |
+| Expected-cost routing with hard constraints and budgets                                                      | working                                        |
+| Checks found in `package.json` scripts, `go.mod`, `Cargo.toml` and pytest projects                           | working, **verified with the real toolchains** |
+| Ctrl-C stops the agent, records the run and settles its cost                                                 | working on Windows and Linux, macOS untested   |
+| Session, daily and monthly budgets enforced across runs, with `spend` to see them                            | working, needs telemetry on                    |
+| `undo`: put back what a run changed, leaving your own uncommitted work alone                                 | working, needs a git repository                |
+| CLI: `route`, `analyze`, `models`, `providers`, `config`, `status`, `spend`, `undo`, `calibration`, `shadow` | working                                        |
+| Failure taxonomy, execution monitor, validation engine                                                       | working                                        |
+| Escalation graph with compact handoffs                                                                       | working, **fired from a synthetic failure**    |
+| Baseline attribution: inherited failures versus ones a run introduced                                        | **verified against a real agent**              |
+| Outcome model and local SQLite telemetry                                                                     | working                                        |
+| Learning P(success), with calibration safeguards                                                             | working, **off by default**                    |
+| Predictions scored against outcomes for calibration                                                          | working, **inert until learning is on**        |
+| Shadow policies and a contextual bandit                                                                      | working, **off by default**                    |
+| Task runner joining the whole pipeline                                                                       | working, driven by `routepilot run`            |
+| VS Code extension                                                                                            | **verified in real VS Code 1.136**             |
+| Agent adapters: Claude Code, Cursor                                                                          | **verified against the real tool**             |
+| Agent adapters: direct HTTP                                                                                  | **verified against the real API**              |
 
 ---
 
@@ -317,7 +320,9 @@ The ones that would matter most if you were considering using this:
    [CONFIGURATION.md](docs/CONFIGURATION.md#a-correction-can-change-the-route-while-a-competitor-is-unmeasured).
 9. **Semantic verification depends on user-supplied criteria.** Configure
    `routing.acceptance` to run task-specific acceptance commands. All must pass;
-   skipped acceptance checks keep the run unverified. Without such commands,
+   skipped acceptance checks keep the run unverified. The repository's own checks
+   are found for Node, Go, Rust and pytest projects, at the workspace root only;
+   anything else needs acceptance commands to be checked at all. Without them,
    RoutePilot cannot establish that passing code does what was asked. Hygiene
    checks alone still cannot train the router. These commands run through a
    shell and configuration is discovered from the working directory, so read

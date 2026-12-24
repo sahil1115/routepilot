@@ -45,6 +45,7 @@ import {
 import type { ForcedFailure } from '../adapters/force-escalation.js';
 import {
   EXIT_CODE_DESCRIPTIONS,
+  EXIT_CANCELLED,
   EXIT_ERROR,
   EXIT_NO_MODEL,
   EXIT_OK,
@@ -52,6 +53,7 @@ import {
   EXIT_USAGE,
 } from './exit-codes.js';
 import { count, renderTable } from './format.js';
+import { onProcessInterrupt } from './interrupt.js';
 import { renderRun, runTask, type RunCommandResult } from './run.js';
 import { OPERATION_MODES, type OperationMode } from '../core/bandit/exploration-gate.js';
 import { openTelemetryStore } from '../telemetry/open.js';
@@ -72,12 +74,19 @@ import { UndoError } from '../infra/run-snapshot.js';
 import { applyUndo, listRuns, planUndo, renderRunList, renderUndo } from './undo.js';
 import { buildStatus, CAPABILITIES, renderStatus } from './status.js';
 
-export { EXIT_ERROR, EXIT_NO_MODEL, EXIT_OK, EXIT_UNVERIFIED, EXIT_USAGE };
+export { EXIT_CANCELLED, EXIT_ERROR, EXIT_NO_MODEL, EXIT_OK, EXIT_UNVERIFIED, EXIT_USAGE };
 
 /** Output sinks, injected so tests can capture them. */
 export interface CliIO {
   out(text: string): void;
   err(text: string): void;
+  /**
+   * Call `handler` when the user asks for the program to stop, until released.
+   *
+   * Absent, an interruption ends the process where it stands. Only a command
+   * with something to stop and record should take that over.
+   */
+  onInterrupt?(handler: () => void): () => void;
 }
 
 /** Flags that take a value. Everything else is boolean. */
@@ -327,12 +336,26 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
   // The store is opened for a run that will execute, because that is the only
   // path that produces an outcome worth recording. A plan changes nothing and
   // has nothing to say.
+  // Taken over only while something is running. A plan has nothing to stop, and
+  // should end at once.
+  const controller = new AbortController();
+  const release = args.execute
+    ? io.onInterrupt?.(() => {
+        io.err(
+          'Stopping the agent and everything it started. What it changed can still be undone.\n' +
+            'Press Ctrl-C again to quit without waiting.',
+        );
+        controller.abort();
+      })
+    : undefined;
+
   const result = await runTask({
     route,
     config: loaded.config,
     workspaceRoot: root,
     task: prompt,
     execute: args.execute,
+    signal: controller.signal,
     forceEscalation: args.forceEscalation,
     allowOverBudget: args.allowOverBudget,
     // Recording stays gated on execution: a plan changes nothing and has
@@ -344,6 +367,8 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
     },
     ...(args.adapter === undefined ? {} : { adapterId: args.adapter }),
     ...(args.model === undefined ? {} : { requestedModelId: args.model }),
+  }).finally(() => {
+    release?.();
   });
 
   if (args.flags.has('json')) {
@@ -354,6 +379,12 @@ async function commandRun(args: CliArgs, io: CliIO): Promise<number> {
           decision: result.route.decision,
           refusal: result.refusal,
           run: result.run,
+          checks:
+            result.checks?.map(({ check, display, source }) => ({
+              check,
+              command: display,
+              source,
+            })) ?? null,
           // Read again after a run, so a script sees what is left now.
           spending: result.run === null ? spending : assessSpending(loaded.config, ledger),
         },
@@ -384,6 +415,7 @@ function exitCodeForRun(result: RunCommandResult): number {
     // either -- EXIT_ERROR would tell a script the tool broke, which it did
     // not. Non-zero so an `&&` chain stops short of acting on unchecked work.
     if (result.run.outcome === 'unverified') return EXIT_UNVERIFIED;
+    if (result.run.outcome === 'cancelled') return EXIT_CANCELLED;
     return EXIT_ERROR;
   }
 
@@ -1118,6 +1150,7 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   const io: CliIO = {
     out: (text) => process.stdout.write(`${text}\n`),
     err: (text) => process.stderr.write(`${text}\n`),
+    onInterrupt: onProcessInterrupt,
   };
   run(process.argv.slice(2), io)
     .then((code) => {

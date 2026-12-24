@@ -296,6 +296,36 @@ floor rather than a measurement, is recorded as `partial-usage`, and is excluded
 from cost calibration rather than being reconciled as though it had been
 measured.
 
+### Which checks a run is judged by
+
+There is nothing to configure. RoutePilot reads what the workspace root declares:
+
+| found                  | syntax                | build            | tests              |
+| ---------------------- | --------------------- | ---------------- | ------------------ |
+| `package.json` scripts | `typecheck`           | `build`          | `test`             |
+| `go.mod`               | `go vet ./...`        | `go build ./...` | `go test ./...`    |
+| `Cargo.toml`           | `cargo check --tests` | `cargo build`    | `cargo test`       |
+| a mention of pytest    | every `.py` is parsed | none             | `python -m pytest` |
+
+`routepilot run "<task>"` without `--execute` lists the ones it found. Which of
+them run depends on the task: a rename does not pay for a full build. A
+repository holding several kinds of project has the checks of all of them run,
+and all must pass.
+
+pytest is used when the repository mentions it: `pytest.ini`, a `conftest.py`, or
+its name in `pyproject.toml`, `setup.cfg`, `tox.ini`, a `Pipfile` or a
+requirements file. It runs with the activated virtual environment, else `.venv` or
+`venv` in the workspace, else the Python on the path. If that Python cannot
+import pytest the run says so and goes on without it, because a missing pytest
+exits exactly as a failing suite does.
+
+A command that finds no tests has proved nothing. `go test` and `cargo test`
+exit 0 in a project without any, and that is reported as not run, not as passed.
+
+Only the workspace root is read, so for a project in a subdirectory pass
+`--root`. Everything else, `unittest` and Java and .NET included, needs
+`acceptance`, below.
+
 ### `acceptance` — proving the task was actually done
 
 Every other check is hygiene or regression: syntax, lint, build, the existing

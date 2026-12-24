@@ -42,7 +42,7 @@ Each of those was tested in isolation and none of it was tested together.
 The first end-to-end run found a defect that every unit test missed, and it was
 not a small one.
 
-Validation commands are derived from the workspace's own `package.json`
+Validation commands were then derived only from the workspace's own `package.json`
 scripts, so every one of them is `npm run <script>`. On Windows npm is
 `npm.cmd`, Node's `execFile` refuses to launch a `.cmd` without a shell, and
 `docs/SECURITY.md` forbids `shell: true` because this project spawns processes

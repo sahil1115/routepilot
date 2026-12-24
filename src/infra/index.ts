@@ -6,4 +6,10 @@
 
 export { NodeFileSystem } from './node-filesystem.js';
 export { NodeCommandRunner } from './node-command-runner.js';
+export {
+  discoverProjectChecks,
+  toValidationCommands,
+  type ProjectCheck,
+  type ProjectChecks,
+} from './project-checks.js';
 export { NodeGit, parseNumstat, parseStatus, type NodeGitOptions } from './node-git.js';

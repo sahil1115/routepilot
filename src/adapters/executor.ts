@@ -50,11 +50,16 @@ export class RegistryExecutor implements ExecutorPort {
     this.#maxEvents = options.maxRetainedEvents ?? DEFAULT_MAX_RETAINED_EVENTS;
   }
 
-  async execute(request: AgentExecutionRequest, model: ModelSpec): Promise<ExecutorOutcome> {
+  async execute(
+    request: AgentExecutionRequest,
+    model: ModelSpec,
+    signal?: AbortSignal,
+  ): Promise<ExecutorOutcome> {
     const events: AgentEvent[] = [];
 
     const outcome = await this.#registry.execute(request, model, {
       ...this.#options,
+      ...(signal === undefined ? {} : { signal }),
       onEvent: (event) => {
         if (events.length < this.#maxEvents) events.push(event);
       },

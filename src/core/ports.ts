@@ -151,6 +151,24 @@ export interface CommandRequest {
    * Ignored off Windows, where argv is passed as an array regardless.
    */
   readonly windowsPreQuoted?: boolean | undefined;
+  /**
+   * Stops the command, and everything it started, when aborted.
+   *
+   * The outcome is then one with no exit code: a command that was interrupted
+   * has said nothing about the code it was checking.
+   */
+  readonly signal?: AbortSignal | undefined;
+}
+
+/**
+ * Whether a signal has been aborted, read now.
+ *
+ * A function because the answer changes across an `await`, and the compiler
+ * does not know that: having once seen `aborted` be false it treats every later
+ * check in the same scope as unreachable.
+ */
+export function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted ?? false;
 }
 
 /** The outcome of running one command. */

@@ -40,7 +40,7 @@ import type {
   RunResult,
 } from '../types/run.js';
 import type { Clock, WorkspaceObserverPort } from '../ports.js';
-import { systemClock } from '../ports.js';
+import { isAborted, systemClock } from '../ports.js';
 import type { ModelRegistry } from '../registry/model-registry.js';
 import type { RoutingEngine } from '../routing/routing-engine.js';
 import type { ValidationEngine } from '../execution/validation.js';
@@ -238,6 +238,19 @@ export class TaskRunner {
     let priorObservation: ValidationReport | undefined = baseline;
 
     while (modelId !== null) {
+      // Before every attempt, including the first: the baseline above runs the
+      // repository's own checks, which is long enough to change one's mind in.
+      if (isAborted(request.signal)) {
+        return this.#finish(request, decision, attempts, escalations, totalCost, {
+          outcome: 'cancelled',
+          reason:
+            attempts.length === 0
+              ? 'The user cancelled the run before the agent was started.'
+              : 'The user cancelled the run.',
+          validation: lastValidation,
+        });
+      }
+
       const model = this.#models.get(modelId);
       if (model === undefined) {
         return this.#finish(request, decision, attempts, escalations, totalCost, {
@@ -273,7 +286,12 @@ export class TaskRunner {
       // Dropping it there would blind every later attempt to its own damage
       // because an earlier one never reached the workspace.
 
-      if (attempt.record.failureType === null) {
+      // Ahead of the verdict below. An agent interrupted after it finished but
+      // before it was checked reports no failure, and calling that `unverified`
+      // would say the checks could not run rather than that they were stopped.
+      const interrupted = isAborted(request.signal) && !attempt.record.succeeded;
+
+      if (attempt.record.failureType === null && !interrupted) {
         // "Nothing failed" and "something passed" are different claims, and
         // only the second is a success. A run nobody could check reports
         // `unverified` and says why.
@@ -290,7 +308,7 @@ export class TaskRunner {
 
       // A cancelled run is a decision by the user, not a failure of anything.
       // It ends the run immediately and teaches nothing (spec section 32).
-      if (attempt.record.failureType === 'USER_CANCELLED') {
+      if (interrupted || attempt.record.failureType === 'USER_CANCELLED') {
         return this.#finish(request, decision, attempts, escalations, totalCost, {
           outcome: 'cancelled',
           reason: 'The user cancelled the run.',
@@ -423,7 +441,7 @@ export class TaskRunner {
     // unknown, and treated below as "assume it was touched".
     const before = await this.#workspace?.snapshot(request.workspaceRoot);
 
-    const outcome = await this.#executor.execute(executionRequest, model);
+    const outcome = await this.#execute(executionRequest, model, request.signal);
     const signals = observeAll(outcome.events, this.#clock);
 
     const observed =
@@ -547,7 +565,12 @@ export class TaskRunner {
         failureReason: completed ? null : classification.reason,
         adapterErrorSummary: outcome.result.errorSummary ?? null,
         estimatedCost,
-        cost: this.#cost(model, aggregate, estimatedCost),
+        // Cancelled while an adapter was still being chosen: nothing was sent, so
+        // nothing was spent, and the estimate would be a charge for no work.
+        cost:
+          outcome.result.status === 'cancelled' && outcome.adapterAttempts === 0
+            ? 0
+            : this.#cost(model, aggregate, estimatedCost),
         attemptAttribution,
         taskAttribution,
         acceptanceResults: (validation?.results ?? [])
@@ -611,7 +634,34 @@ export class TaskRunner {
           'blamed on the model',
       },
       request.workspaceRoot,
+      request.signal,
     );
+  }
+
+  /**
+   * Run the agent, and say so when it was the user who ended it.
+   *
+   * Ctrl-C in a terminal reaches the agent directly as well as RoutePilot, so
+   * an agent may exit by itself, with an error of its own, before it is told to
+   * stop. That is still a cancellation: reported as the failure it looks like,
+   * it would be escalated to a dearer model and held against this one.
+   */
+  async #execute(
+    executionRequest: AgentExecutionRequest,
+    model: ModelSpec,
+    signal: AbortSignal | undefined,
+  ): Promise<Awaited<ReturnType<ExecutorPort['execute']>>> {
+    const outcome = await this.#executor.execute(executionRequest, model, signal);
+    if (!isAborted(signal) || outcome.result.status !== 'failed') return outcome;
+    return {
+      ...outcome,
+      result: {
+        ...outcome.result,
+        status: 'cancelled',
+        failureType: 'USER_CANCELLED',
+        errorSummary: 'the run was cancelled',
+      },
+    };
   }
 
   /** Run post-execution validation, when an engine is configured. */
@@ -632,7 +682,7 @@ export class TaskRunner {
     );
     if (plan.checks.length === 0) return undefined;
 
-    return this.#validation.run(plan, request.workspaceRoot);
+    return this.#validation.run(plan, request.workspaceRoot, request.signal);
   }
 
   /**
@@ -654,6 +704,7 @@ export class TaskRunner {
           'model damage from an environment or provider failure',
       },
       request.workspaceRoot,
+      request.signal,
     );
   }
 

@@ -92,7 +92,15 @@ export interface ExecutorOutcome {
  * in tests. The runner never learns which.
  */
 export interface ExecutorPort {
-  execute(request: AgentExecutionRequest, model: ModelSpec): Promise<ExecutorOutcome>;
+  /**
+   * `signal`, once aborted, stops the agent. The outcome is then `cancelled`,
+   * and carries whatever was observed up to that point.
+   */
+  execute(
+    request: AgentExecutionRequest,
+    model: ModelSpec,
+    signal?: AbortSignal,
+  ): Promise<ExecutorOutcome>;
 }
 
 /** One attempt made while running a task. */
@@ -246,6 +254,12 @@ export interface RunRequest {
    */
   readonly allowOverBudget?: boolean | undefined;
   readonly branch?: string | null | undefined;
+  /**
+   * Stops the run when aborted: the agent, the checks, and any attempt that
+   * would have followed. The run still finishes and reports itself, as
+   * `cancelled`, so what it spent and changed is recorded rather than lost.
+   */
+  readonly signal?: AbortSignal | undefined;
   /** Capabilities this request genuinely needs. */
   readonly requiredCapabilities?: AgentExecutionRequest['requiredCapabilities'] | undefined;
   /**

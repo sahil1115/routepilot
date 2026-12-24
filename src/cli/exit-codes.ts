@@ -30,6 +30,12 @@ export const EXIT_NO_MODEL = 3;
  */
 export const EXIT_UNVERIFIED = 4;
 
+/**
+ * The user stopped the run with Ctrl-C. 130 is what a shell reports for a
+ * program ended that way, so a script already treats it as an interruption.
+ */
+export const EXIT_CANCELLED = 130;
+
 /** Human-readable description of each code, for `routepilot help`. */
 export const EXIT_CODE_DESCRIPTIONS: readonly (readonly [number, string])[] = [
   [EXIT_OK, 'success'],
@@ -37,4 +43,5 @@ export const EXIT_CODE_DESCRIPTIONS: readonly (readonly [number, string])[] = [
   [EXIT_USAGE, 'usage error (unknown command or bad argument)'],
   [EXIT_NO_MODEL, 'no model could be selected (routing declined, nothing is broken)'],
   [EXIT_UNVERIFIED, 'the task ran but nothing validated it'],
+  [EXIT_CANCELLED, 'the run was cancelled with Ctrl-C'],
 ];

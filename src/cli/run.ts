@@ -18,8 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import { AgentRegistry } from '../adapters/registry.js';
 import { RegistryExecutor } from '../adapters/executor.js';
@@ -33,17 +32,17 @@ import { toEscalationLimits, toLearningPolicy } from '../config/policy.js';
 import { recordRun } from '../telemetry/recorder.js';
 import type { LocalStore } from '../telemetry/open.js';
 import type { RunResult } from '../core/types/run.js';
-import {
-  ValidationEngine,
-  commandsFromPackageScripts,
-  type ValidationCommands,
-} from '../core/execution/validation.js';
+import { ValidationEngine } from '../core/execution/validation.js';
 import { buildRegistries } from '../config/registries.js';
 import { toRoutingPolicy } from '../config/policy.js';
 import type { RoutePilotConfig } from '../config/types.js';
 import { GitWorkspaceObserver } from '../infra/git-workspace-observer.js';
 import { NodeCommandRunner } from '../infra/node-command-runner.js';
-import { resolveNpmCommand } from '../infra/npm-command.js';
+import {
+  discoverProjectChecks,
+  toValidationCommands,
+  type ProjectCheck,
+} from '../infra/project-checks.js';
 import {
   assessSpend,
   describeBudget,
@@ -140,6 +139,8 @@ export interface RunCommandResult {
   readonly spentPeriod: PeriodStatus | null;
   /** What the run changed, recorded so `routepilot undo` can put it back. */
   readonly changes: RunRecord | null;
+  /** How the run is, or would be, checked. Null when it never got that far. */
+  readonly checks: readonly ProjectCheck[] | null;
 }
 
 /** Options for {@link runTask}. */
@@ -191,6 +192,8 @@ export interface RunCommandOptions {
    * not want a record written into whatever repository encloses it.
    */
   readonly recordChanges?: boolean | undefined;
+  /** Stops the run when aborted. It still finishes, records and reports. */
+  readonly signal?: AbortSignal | undefined;
   /** Reported problems that must not fail the run. */
   readonly onProblem?: ((message: string) => void) | undefined;
 }
@@ -210,6 +213,7 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     refusal: RunRefusal,
     probes: readonly AdapterProbe[] = [],
     spentPeriod: PeriodStatus | null = null,
+    checks: readonly ProjectCheck[] | null = null,
   ): RunCommandResult => ({
     route,
     probes,
@@ -219,6 +223,7 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     onBudgetExceeded: config.budgets.onExceeded,
     spentPeriod,
     changes: null,
+    checks,
   });
 
   // A decision the router declined is not a failure to report as one. It is a
@@ -241,7 +246,11 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     return refuse('unknown-adapter', built.probes);
   }
 
-  if (options.execute !== true) return refuse('plan-only', built.probes);
+  if (options.execute !== true) {
+    // No runner, so nothing is executed to find out: a plan runs nothing.
+    const { checks } = await discoverProjectChecks(options.workspaceRoot);
+    return refuse('plan-only', built.probes, null, checks);
+  }
 
   if (built.registry.size === 0) return refuse('no-adapter', built.probes);
 
@@ -282,6 +291,9 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
       ? new LearnedSuccessModel(options.store, toLearningPolicy(config))
       : undefined;
 
+  const commandRunner = new NodeCommandRunner();
+  const checks = await projectChecks(options, commandRunner);
+
   const executor = new RegistryExecutor(runnable);
   if (options.forceEscalation !== undefined) {
     options.onProblem?.(
@@ -316,17 +328,13 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     // What actually changed, rather than what the agent said it changed. An
     // edit made through a shell command appears in no tool event, and the
     // change count is what decides whether anything gets validated.
-    workspace: new GitWorkspaceObserver(new NodeCommandRunner()),
-    // Checks are derived from the workspace's own manifest scripts. Nothing is
-    // invented: a check is configured only where the repository declares a
-    // script for it, and a repository that declares none is validated by
-    // nothing and reports `unverified` rather than `succeeded`.
+    workspace: new GitWorkspaceObserver(commandRunner),
+    // Checks are derived from the workspace's own manifests. Nothing is
+    // invented: a repository that declares none is validated by nothing and
+    // reports `unverified` rather than `succeeded`.
     validation: new ValidationEngine({
-      runner: new NodeCommandRunner(),
-      commands: await validationCommands(
-        options.workspaceRoot,
-        (config.routing.acceptance?.length ?? 0) > 0 ? undefined : options.onProblem,
-      ),
+      runner: commandRunner,
+      commands: toValidationCommands(checks),
       acceptance: acceptanceCommands(config.routing.acceptance ?? []),
     }),
   });
@@ -356,6 +364,7 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     // `budgets.onExceeded` ruling actually takes effect rather than being
     // assumed by both sides.
     allowOverBudget: overspend !== null,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.requestedModelId === undefined
       ? {}
       : { requestedModelId: options.requestedModelId }),
@@ -414,6 +423,7 @@ export async function runTask(options: RunCommandOptions): Promise<RunCommandRes
     onBudgetExceeded: config.budgets.onExceeded,
     spentPeriod: null,
     changes: baseline === null ? null : await recordChanges(baseline, run, options),
+    checks,
   };
 }
 
@@ -547,43 +557,30 @@ function estimatedCost(run: RunResult): number {
 }
 
 /**
- * Validation commands the workspace itself declares.
+ * The checks the workspace itself declares, saying what is missing.
  *
- * `commandsFromPackageScripts` has existed and been tested since Phase 6 with
- * no production caller, so every real run planned checks and ran none — and a
- * report where nothing ran used to read as a pass. Reading the manifest is what
- * turns that honesty fix into an actual check.
- *
- * A missing or unreadable manifest is not an error: the run proceeds and
- * reports `unverified`, which is the truth about it.
+ * Finding none is not an error: the run proceeds and reports `unverified`,
+ * which is the truth about it. Configured acceptance criteria can verify a run
+ * on their own, so then it is not worth a warning either.
  */
-async function validationCommands(
-  workspaceRoot: string,
-  onProblem?: (message: string) => void,
-): Promise<ValidationCommands> {
-  try {
-    const raw = await readFile(join(workspaceRoot, 'package.json'), 'utf8');
-    const manifest = JSON.parse(raw) as { scripts?: Record<string, string> };
-    // The package manager is resolved for this platform, not assumed. On
-    // Windows a bare `npm` cannot be spawned without a shell, which made every
-    // derived check fail to start and every run report `unverified`.
-    const commands = commandsFromPackageScripts(manifest.scripts ?? {}, resolveNpmCommand());
+async function projectChecks(
+  options: RunCommandOptions,
+  runner: NodeCommandRunner,
+): Promise<readonly ProjectCheck[]> {
+  const { checks, problems } = await discoverProjectChecks(options.workspaceRoot, {
+    runner,
+    signal: options.signal,
+  });
+  for (const problem of problems) options.onProblem?.(problem);
 
-    if (Object.keys(commands).length === 0) {
-      onProblem?.(
-        'this workspace declares no test, build or typecheck script, so the run ' +
-          'cannot be validated and will report "unverified".',
-      );
-    }
-    return commands;
-  } catch {
-    // No manifest, or not JSON. Nothing to derive; say so rather than guess.
-    onProblem?.(
-      'no readable package.json in this workspace, so the run cannot be ' +
-        'validated and will report "unverified".',
+  const accepted = (options.config.routing.acceptance?.length ?? 0) > 0;
+  if (checks.length === 0 && problems.length === 0 && !accepted) {
+    options.onProblem?.(
+      'no checks were found in this workspace (package.json scripts, go.mod, Cargo.toml or ' +
+        'pytest), so the run cannot be validated and will report "unverified".',
     );
-    return {};
   }
+  return checks;
 }
 
 /**
@@ -663,6 +660,7 @@ export function renderRun(result: RunCommandResult, options?: RenderRunOptions):
       const budgets = renderBudgets(options.config, options.spending, result.route.decision);
       if (budgets !== null) sections.push(budgets);
     }
+    if (result.checks !== null) sections.push(checksSection(result.checks));
     sections.push(refusalSection(result));
     return sections.join('\n\n');
   }
@@ -716,6 +714,24 @@ function adapterSection(probes: readonly AdapterProbe[]): string | null {
       probe.status.detail ?? probe.status.version ?? '',
     ]),
   );
+}
+
+/**
+ * How the run would be judged. Shown in the plan because it decides what a
+ * result will be worth: with no checks, nothing can say the task was done.
+ */
+function checksSection(checks: readonly ProjectCheck[]): string {
+  if (checks.length === 0) {
+    return [
+      'Checks',
+      '  None found (package.json scripts, go.mod, Cargo.toml or pytest), so nothing would',
+      '  confirm the result. Add them, or set routing.acceptance.',
+    ].join('\n');
+  }
+  return `Checks (which of them run depends on the task)\n${renderTable(
+    ['CHECK', 'COMMAND', 'FROM'],
+    checks.map(({ check, display, source }) => [check, display, source]),
+  )}`;
 }
 
 function refusalSection(result: RunCommandResult): string {

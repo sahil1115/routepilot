@@ -24,7 +24,7 @@ export interface StubBehaviour {
   readonly exitCode?: number | undefined;
   /** Milliseconds to pause between stdout lines. */
   readonly delayMs?: number | undefined;
-  /** Never exit, so timeout and cancellation can be tested. */
+  /** Never exit, so timeout and cancellation can be tested. Answers `--version`. */
   readonly hang?: boolean | undefined;
   /** Ignore SIGTERM, to test kill escalation. */
   readonly ignoreSigterm?: boolean | undefined;
@@ -105,7 +105,7 @@ for (const line of lines) {
   }
 }
 
-if (behaviour.hang) {
+if (behaviour.hang && !args.includes('--version')) {
   // Hold the event loop open until killed.
   setInterval(() => {}, 1000);
 } else {

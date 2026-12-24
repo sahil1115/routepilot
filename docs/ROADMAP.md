@@ -1101,7 +1101,9 @@ Phase 27.
 
 ## Phase 29 — Validation configuration
 
-Not started. See `docs/ARCHITECTURE.md` §4, item 1. Displaced from 25 by the
+Covered another way: `routing.acceptance` states what a task must achieve, and
+since 0.9.15 a repository's own checks are found for Go, Rust and pytest projects
+as well as Node. See `docs/ARCHITECTURE.md` §4, item 1. Displaced from 25 by the
 model fleet, and from 27 by Phase 26.
 
 ---

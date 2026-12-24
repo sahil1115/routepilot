@@ -209,7 +209,9 @@ export class DirectProviderAdapter implements AgentAdapter {
       const credential = this.#credential();
       if (credential !== null) headers[credential.header] = credential.value;
 
+      let timedOut = false;
       const timeout = setTimeout(() => {
+        timedOut = true;
         controller.abort();
       }, this.#provider.timeoutMs);
 
@@ -265,19 +267,28 @@ export class DirectProviderAdapter implements AgentAdapter {
         // A final line without a trailing newline is still a line.
         emit(buffer + decoder.decode());
       } catch (error) {
-        failure = controller.signal.aborted
+        // Both arrive as an abort, and they are opposite facts: one is a decision
+        // by the user, and the other a provider that did not answer.
+        failure = timedOut
           ? {
-              status: 'cancelled',
-              changedFiles: [],
-              failureType: 'USER_CANCELLED',
-              errorSummary: 'the request was cancelled or timed out',
-            }
-          : {
               status: 'failed',
               changedFiles: [],
-              failureType: 'PROVIDER_FAILURE',
-              errorSummary: this.#redact(error instanceof Error ? error.message : String(error)),
-            };
+              failureType: 'TIMEOUT',
+              errorSummary: `the provider did not finish within ${String(this.#provider.timeoutMs)}ms`,
+            }
+          : controller.signal.aborted
+            ? {
+                status: 'cancelled',
+                changedFiles: [],
+                failureType: 'USER_CANCELLED',
+                errorSummary: 'the request was cancelled',
+              }
+            : {
+                status: 'failed',
+                changedFiles: [],
+                failureType: 'PROVIDER_FAILURE',
+                errorSummary: this.#redact(error instanceof Error ? error.message : String(error)),
+              };
       } finally {
         clearTimeout(timeout);
         this.#controllers.delete(sessionId);

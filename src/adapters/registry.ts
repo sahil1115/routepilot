@@ -20,6 +20,7 @@ import type {
   AgentResult,
   AgentSession,
 } from '../core/types/agent.js';
+import { isAborted } from '../core/ports.js';
 import type { FailureType } from '../core/types/failure.js';
 import type { ModelSpec } from '../core/types/model.js';
 import { verificationFor, type VerificationStatus } from './verification.js';
@@ -102,6 +103,8 @@ export interface ExecuteOptions {
    * a run that did nothing.
    */
   readonly onEvent?: ((event: AgentEvent) => void) | undefined;
+  /** Cancels the running session when aborted, and starts no further attempt. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 /** Registry of agent adapters. */
@@ -261,10 +264,17 @@ export class AgentRegistry {
 
     const adapter = selection.adapter;
     const attempts: AttemptRecord[] = [];
+    const { signal } = options;
+    // Choosing an adapter asks each one for its version, which takes long
+    // enough to be interrupted. Nothing has started, so nothing has to stop.
+    if (isAborted(signal)) {
+      return { result: CANCELLED, adapterId: null, attempts, rejected: selection.rejected };
+    }
+
     let delay = retry.initialDelayMs;
 
     for (let attempt = 1; attempt <= Math.max(1, retry.maxAttempts); attempt += 1) {
-      const result = await runOnce(adapter, request, model, options.onEvent);
+      const result = await runOnce(adapter, request, model, options.onEvent, signal);
       attempts.push({ adapterId: adapter.id, attempt, result });
 
       if (result.status === 'completed' || result.status === 'cancelled') {
@@ -280,7 +290,16 @@ export class AgentRegistry {
         return { result, adapterId: adapter.id, attempts, rejected: selection.rejected };
       }
 
-      await sleep(delay);
+      await unlessAborted(sleep(delay), signal);
+      // Retrying is starting the agent again, which is what was just refused.
+      if (isAborted(signal)) {
+        return {
+          result: { ...result, ...CANCELLED, changedFiles: result.changedFiles },
+          adapterId: adapter.id,
+          attempts,
+          rejected: selection.rejected,
+        };
+      }
       delay = Math.min(retry.maxDelayMs, delay * retry.backoffMultiplier);
     }
 
@@ -323,9 +342,26 @@ async function runOnce(
   request: AgentExecutionRequest,
   model: ModelSpec,
   onEvent?: (event: AgentEvent) => void,
+  signal?: AbortSignal,
 ): Promise<AgentResult> {
+  let release = (): void => undefined;
   try {
     const session = await adapter.execute(request, model);
+
+    if (signal !== undefined) {
+      const cancel = (): void => {
+        // An adapter that cannot cancel must not turn into an unhandled
+        // rejection; the run still ends when its session does.
+        adapter.cancel(session.id).catch(() => undefined);
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      release = () => {
+        signal.removeEventListener('abort', cancel);
+      };
+      // Aborted while the session was being created, before there was anything
+      // to listen with.
+      if (signal.aborted) cancel();
+    }
 
     if (onEvent === undefined) return await session.result;
 
@@ -350,7 +386,29 @@ async function runOnce(
       failureType: 'PROVIDER_FAILURE',
       errorSummary: error instanceof Error ? error.message : String(error),
     };
+  } finally {
+    release();
   }
+}
+
+const CANCELLED: AgentResult = {
+  status: 'cancelled',
+  changedFiles: [],
+  failureType: 'USER_CANCELLED',
+  errorSummary: 'the run was cancelled',
+};
+
+/** Wait for `work`, or for the signal, whichever comes first. */
+async function unlessAborted(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined) return work;
+  if (signal.aborted) return;
+  let stop = (): void => undefined;
+  const aborted = new Promise<void>((resolve) => {
+    stop = resolve;
+    signal.addEventListener('abort', stop, { once: true });
+  });
+  await Promise.race([work, aborted]);
+  signal.removeEventListener('abort', stop);
 }
 
 function describeNoAdapter(rejected: readonly AdapterRejection[]): string {
